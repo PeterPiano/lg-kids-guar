@@ -22,9 +22,15 @@ class GuardedApp {
 class KidsGuardController extends ChangeNotifier {
   final LgWebOsService tvService = LgWebOsService();
 
-  String tvIp = '192.168.1.105';
-  int tvPort = 3000;
-  bool useSecureWss = false;
+  String tvIp = '192.168.1.27';
+  int tvPort = 3001;
+  bool useSecureWss = true;
+  bool autoReconnect = true;
+  bool _hasPairedOnce = false;
+  bool _userDisconnectedManually = false;
+  bool _isConnecting = false;
+  bool isInitialized = false;
+
   String connectionStatus = 'Chưa kết nối Tivi LG';
   String currentForegroundApp = '';
 
@@ -52,6 +58,7 @@ class KidsGuardController extends ChangeNotifier {
   ];
 
   Timer? _tickTimer;
+  Timer? _reconnectTimer;
   StreamSubscription<String>? _fgSub;
   StreamSubscription<String>? _statusSub;
   StreamSubscription<String>? _logSub;
@@ -64,14 +71,22 @@ class KidsGuardController extends ChangeNotifier {
     final prefs = await SharedPreferences.getInstance();
     tvIp = prefs.getString('tv_ip') ?? tvIp;
     tvPort = prefs.getInt('tv_port') ?? tvPort;
-    useSecureWss = prefs.getBool('tv_wss') ?? false;
+    useSecureWss = prefs.getBool('tv_wss') ?? true;
+    autoReconnect = prefs.getBool('auto_reconnect') ?? true;
+    _hasPairedOnce = prefs.getBool('has_paired_once') ?? false;
     limitMinutes = prefs.getInt('limit_minutes') ?? 60;
     remainingSeconds = prefs.getInt('remaining_seconds') ?? (limitMinutes * 60);
     isLocked = prefs.getBool('is_locked') ?? false;
     _parentPin = prefs.getString('parent_pin') ?? '1234';
+    isInitialized = true;
 
-    _statusSub = tvService.statusStream.listen((status) {
+    _statusSub = tvService.statusStream.listen((status) async {
       connectionStatus = status;
+      if (tvService.isConnected && !_hasPairedOnce) {
+        _hasPairedOnce = true;
+        final p = await SharedPreferences.getInstance();
+        await p.setBool('has_paired_once', true);
+      }
       notifyListeners();
     });
 
@@ -83,13 +98,58 @@ class KidsGuardController extends ChangeNotifier {
 
     _fgSub = tvService.foregroundAppStream.listen(_onForegroundAppChanged);
     _startTicker();
+    _startAutoReconnectLoop();
     notifyListeners();
+
+    if (autoReconnect && _hasPairedOnce && tvIp.isNotEmpty) {
+      _tryReconnectSilently();
+    }
   }
 
   bool get isConnected => tvService.isConnected;
 
   bool isAppGuarded(String appId) {
     return apps.any((a) => a.guarded && a.id == appId);
+  }
+
+  void _startAutoReconnectLoop() {
+    _reconnectTimer?.cancel();
+    _reconnectTimer = Timer.periodic(const Duration(seconds: 6), (_) {
+      if (!autoReconnect ||
+          !_hasPairedOnce ||
+          _userDisconnectedManually ||
+          isConnected ||
+          _isConnecting ||
+          isScanning) {
+        return;
+      }
+      _tryReconnectSilently();
+    });
+  }
+
+  Future<void> _tryReconnectSilently() async {
+    if (_isConnecting || isConnected || tvIp.trim().isEmpty) return;
+    _isConnecting = true;
+    try {
+      await WakelockPlus.enable();
+      await tvService.connect(
+        ip: tvIp.trim(),
+        port: useSecureWss ? 3001 : 3000,
+        useSecureWss: useSecureWss,
+      );
+    } catch (_) {
+      // Tivi dang tat nguon; se tu thu lai sau 6 giay
+    } finally {
+      _isConnecting = false;
+      notifyListeners();
+    }
+  }
+
+  Future<void> setAutoReconnect(bool value) async {
+    autoReconnect = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('auto_reconnect', value);
+    notifyListeners();
   }
 
   Future<void> scanForTvs() async {
@@ -111,7 +171,8 @@ class KidsGuardController extends ChangeNotifier {
         scanMessage =
             'Không tìm thấy Tivi LG. Hãy kiểm tra Tivi đã bật nguồn, chung Wi-Fi và đã bật "LG Connect Apps".';
       } else {
-        scanMessage = 'Tìm thấy ${results.length} Tivi LG — chạm vào Tivi bên dưới để kết nối.';
+        scanMessage =
+            'Tìm thấy ${results.length} Tivi LG — chạm vào Tivi bên dưới để kết nối.';
       }
     } catch (e) {
       scanMessage = 'Lỗi khi quét mạng: $e';
@@ -126,6 +187,8 @@ class KidsGuardController extends ChangeNotifier {
     required int port,
     required bool secureWss,
   }) async {
+    _userDisconnectedManually = false;
+    _isConnecting = true;
     tvIp = ip.trim();
     tvPort = port;
     useSecureWss = secureWss;
@@ -134,11 +197,20 @@ class KidsGuardController extends ChangeNotifier {
     await prefs.setInt('tv_port', tvPort);
     await prefs.setBool('tv_wss', useSecureWss);
     await WakelockPlus.enable();
-    await tvService.connect(ip: tvIp, port: tvPort, useSecureWss: useSecureWss);
-    notifyListeners();
+    try {
+      await tvService.connect(
+        ip: tvIp,
+        port: tvPort,
+        useSecureWss: useSecureWss,
+      );
+    } finally {
+      _isConnecting = false;
+      notifyListeners();
+    }
   }
 
   Future<void> disconnectTv() async {
+    _userDisconnectedManually = true;
     await tvService.disconnect();
     await WakelockPlus.disable();
     notifyListeners();
@@ -263,6 +335,7 @@ class KidsGuardController extends ChangeNotifier {
   @override
   void dispose() {
     _tickTimer?.cancel();
+    _reconnectTimer?.cancel();
     _fgSub?.cancel();
     _statusSub?.cancel();
     _logSub?.cancel();

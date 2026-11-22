@@ -12,6 +12,7 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _tabIndex = 0;
   late TextEditingController _ipCtrl;
+  bool _syncedInitialIp = false;
 
   @override
   void initState() {
@@ -88,6 +89,10 @@ class _HomeScreenState extends State<HomeScreen> {
       animation: widget.controller,
       builder: (context, _) {
         final c = widget.controller;
+        if (c.isInitialized && !_syncedInitialIp) {
+          _syncedInitialIp = true;
+          _ipCtrl.text = c.tvIp;
+        }
         return Scaffold(
           appBar: AppBar(
             title: const Text('LG Kids Guard'),
@@ -222,7 +227,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         controller: _ipCtrl,
                         decoration: const InputDecoration(
                           labelText: 'Địa chỉ IP Tivi LG',
-                          hintText: '192.168.1.105',
+                          hintText: '192.168.1.27',
                           border: OutlineInputBorder(),
                           isDense: true,
                         ),
@@ -252,6 +257,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   title: const Text('Dùng cổng bảo mật WSS 3001 (Tivi LG 2023+)'),
                   value: c.useSecureWss,
                   onChanged: (v) => setState(() => c.useSecureWss = v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Tự động kết nối lại khi mở app / bật Tivi'),
+                  value: c.autoReconnect,
+                  onChanged: (v) => c.setAutoReconnect(v),
                 ),
               ],
             ),

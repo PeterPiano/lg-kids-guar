@@ -18,7 +18,7 @@ class DiscoveredLgTv {
 
 /// Tu dong tim Tivi LG webOS trong mang Wi-Fi noi bo:
 /// 1) Gui goi tin SSDP (urn:lge-com:service:webos-second-screen:1)
-/// 2) Quet nhanh dai mang LAN /24 tren cong 3000 (WS) va 3001 (WSS)
+/// 2) Quet nhanh dai mang LAN /24, uu tien cong bao mat WSS 3001 truoc WS 3000
 class LgTvScanner {
   static Future<List<DiscoveredLgTv>> scan({
     void Function(String status)? onProgress,
@@ -136,20 +136,21 @@ class LgTvScanner {
     String ip, {
     required int timeoutMs,
   }) async {
-    if (await _isPortOpen(ip, 3000, timeoutMs)) {
-      return DiscoveredLgTv(
-        ip: ip,
-        port: 3000,
-        useSecureWss: false,
-        label: 'Tivi LG webOS ($ip • Cổng 3000)',
-      );
-    }
+    // Uu tien WSS 3001 truoc cho cac doi Tivi LG webOS moi (2022+)
     if (await _isPortOpen(ip, 3001, timeoutMs)) {
       return DiscoveredLgTv(
         ip: ip,
         port: 3001,
         useSecureWss: true,
         label: 'Tivi LG webOS ($ip • WSS 3001)',
+      );
+    }
+    if (await _isPortOpen(ip, 3000, timeoutMs)) {
+      return DiscoveredLgTv(
+        ip: ip,
+        port: 3000,
+        useSecureWss: false,
+        label: 'Tivi LG webOS ($ip • Cổng 3000)',
       );
     }
     return null;
