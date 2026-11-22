@@ -5,7 +5,7 @@ import 'dart:io';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Client ket noi truc tiep LG webOS TV qua giao thuc SSAP WebSocket
-/// Ho tro ca ws://<ip>:3000 (model cu) va wss://<ip>:3001 (firmware 2023+ tu ky chung chi)
+/// Ho tro ca wss://<ip>:3001 (firmware 2022+ tu ky chung chi) va ws://<ip>:3000
 class LgWebOsService {
   WebSocket? _socket;
   int _msgId = 1;
@@ -23,21 +23,30 @@ class LgWebOsService {
   bool get isConnected => _socket != null && _isRegistered;
 
   static const _keyPrefix = 'lg_tv_client_key_';
+  static const _lastKeyPref = 'lg_tv_last_client_key';
+
+  Future<bool> hasSavedClientKey() async {
+    final prefs = await SharedPreferences.getInstance();
+    final lastKey = prefs.getString(_lastKeyPref);
+    return lastKey != null && lastKey.isNotEmpty;
+  }
 
   Future<void> connect({
     required String ip,
-    int port = 3000,
-    bool useSecureWss = false,
+    int port = 3001,
+    bool useSecureWss = true,
+    int timeoutSeconds = 5,
   }) async {
     await disconnect();
 
     final prefs = await SharedPreferences.getInstance();
-    _clientKey = prefs.getString('$_keyPrefix$ip');
+    // Dung key theo IP neu co, neu DHCP doi IP thi dung lai key gan nhat
+    _clientKey = prefs.getString('$_keyPrefix$ip') ?? prefs.getString(_lastKeyPref);
 
     final scheme = useSecureWss ? 'wss' : 'ws';
     final uri = '$scheme://$ip:$port';
-    _emitStatus('Đang kết nối $uri...');
-    _emitLog('CONNECT -> $uri');
+    _emitStatus('Đang kết nối $ip...');
+    _emitLog('CONNECT -> $uri (hasKey=${_clientKey != null && _clientKey!.isNotEmpty})');
 
     try {
       if (useSecureWss) {
@@ -45,10 +54,10 @@ class LgWebOsService {
           ..badCertificateCallback =
               (X509Certificate cert, String host, int p) => host == ip;
         _socket = await WebSocket.connect(uri, customClient: httpClient)
-            .timeout(const Duration(seconds: 8));
+            .timeout(Duration(seconds: timeoutSeconds));
       } else {
         _socket = await WebSocket.connect(uri)
-            .timeout(const Duration(seconds: 8));
+            .timeout(Duration(seconds: timeoutSeconds));
       }
 
       _socket!.listen(
@@ -67,13 +76,14 @@ class LgWebOsService {
 
       _sendRegisterHandshake();
     } catch (e) {
-      _emitStatus('Không thể kết nối Tivi ($e)');
+      _emitStatus('Không thể kết nối $ip');
       _emitLog('FAIL -> $e');
       rethrow;
     }
   }
 
   void _sendRegisterHandshake() {
+    final hasKey = _clientKey != null && _clientKey!.isNotEmpty;
     final payload = <String, dynamic>{
       'forcePairing': false,
       'pairingType': 'PROMPT',
@@ -93,7 +103,7 @@ class LgWebOsService {
         ],
       },
     };
-    if (_clientKey != null && _clientKey!.isNotEmpty) {
+    if (hasKey) {
       payload['client-key'] = _clientKey;
     }
 
@@ -102,8 +112,12 @@ class LgWebOsService {
       'id': 'register_0',
       'payload': payload,
     });
-    _emitStatus('Đang chờ xác nhận ghép đôi trên màn hình Tivi LG...');
-    _emitLog('SEND -> register (pairingType: PROMPT)');
+    _emitStatus(
+      hasKey
+          ? 'Đang tự động xác thực với Tivi LG...'
+          : 'Đang chờ bấm Chấp nhận trên màn hình Tivi LG...',
+    );
+    _emitLog('SEND -> register (hasKey=$hasKey)');
   }
 
   Future<void> _handleMessage(dynamic raw, String ip) async {
@@ -119,11 +133,15 @@ class LgWebOsService {
           _clientKey = newKey;
           final prefs = await SharedPreferences.getInstance();
           await prefs.setString('$_keyPrefix$ip', newKey);
+          await prefs.setString(_lastKeyPref, newKey);
         }
         _emitStatus('Đã kết nối Tivi LG ($ip)');
-        _emitLog('RECV <- registered (client-key đã lưu)');
+        _emitLog('RECV <- registered (đã lưu client-key dùng chung)');
         subscribeForegroundApp();
       } else if (type == 'response') {
+        if (payload['pairingType'] == 'PROMPT') {
+          _emitStatus('Đang chờ bấm Chấp nhận trên màn hình Tivi LG...');
+        }
         if (payload.containsKey('appId')) {
           final appId = payload['appId'] as String? ?? '';
           _foregroundAppController.add(appId);

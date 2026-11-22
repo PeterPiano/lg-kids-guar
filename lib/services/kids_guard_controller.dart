@@ -22,13 +22,14 @@ class GuardedApp {
 class KidsGuardController extends ChangeNotifier {
   final LgWebOsService tvService = LgWebOsService();
 
-  String tvIp = '192.168.1.27';
+  String tvIp = '192.168.1.32';
   int tvPort = 3001;
   bool useSecureWss = true;
   bool autoReconnect = true;
   bool _hasPairedOnce = false;
   bool _userDisconnectedManually = false;
   bool _isConnecting = false;
+  int _consecutiveFailures = 0;
   bool isInitialized = false;
 
   String connectionStatus = 'Chưa kết nối Tivi LG';
@@ -73,7 +74,8 @@ class KidsGuardController extends ChangeNotifier {
     tvPort = prefs.getInt('tv_port') ?? tvPort;
     useSecureWss = prefs.getBool('tv_wss') ?? true;
     autoReconnect = prefs.getBool('auto_reconnect') ?? true;
-    _hasPairedOnce = prefs.getBool('has_paired_once') ?? false;
+    _hasPairedOnce = (prefs.getBool('has_paired_once') ?? false) ||
+        await tvService.hasSavedClientKey();
     limitMinutes = prefs.getInt('limit_minutes') ?? 60;
     remainingSeconds = prefs.getInt('remaining_seconds') ?? (limitMinutes * 60);
     isLocked = prefs.getBool('is_locked') ?? false;
@@ -82,10 +84,13 @@ class KidsGuardController extends ChangeNotifier {
 
     _statusSub = tvService.statusStream.listen((status) async {
       connectionStatus = status;
-      if (tvService.isConnected && !_hasPairedOnce) {
-        _hasPairedOnce = true;
-        final p = await SharedPreferences.getInstance();
-        await p.setBool('has_paired_once', true);
+      if (tvService.isConnected) {
+        _consecutiveFailures = 0;
+        if (!_hasPairedOnce) {
+          _hasPairedOnce = true;
+          final p = await SharedPreferences.getInstance();
+          await p.setBool('has_paired_once', true);
+        }
       }
       notifyListeners();
     });
@@ -101,8 +106,8 @@ class KidsGuardController extends ChangeNotifier {
     _startAutoReconnectLoop();
     notifyListeners();
 
-    if (autoReconnect && _hasPairedOnce && tvIp.isNotEmpty) {
-      _tryReconnectSilently();
+    if (autoReconnect && _hasPairedOnce) {
+      _autoConnectOrRediscover();
     }
   }
 
@@ -114,7 +119,7 @@ class KidsGuardController extends ChangeNotifier {
 
   void _startAutoReconnectLoop() {
     _reconnectTimer?.cancel();
-    _reconnectTimer = Timer.periodic(const Duration(seconds: 6), (_) {
+    _reconnectTimer = Timer.periodic(const Duration(seconds: 8), (_) {
       if (!autoReconnect ||
           !_hasPairedOnce ||
           _userDisconnectedManually ||
@@ -123,22 +128,58 @@ class KidsGuardController extends ChangeNotifier {
           isScanning) {
         return;
       }
-      _tryReconnectSilently();
+      _autoConnectOrRediscover();
     });
   }
 
-  Future<void> _tryReconnectSilently() async {
-    if (_isConnecting || isConnected || tvIp.trim().isEmpty) return;
+  /// Thu ket noi IP cu truoc; neu IP cu khong phan hoi (do router doi IP DHCP)
+  /// se tu dong quet tim IP moi cua Tivi LG va ket noi bang client-key da luu
+  Future<void> _autoConnectOrRediscover() async {
+    if (_isConnecting || isConnected || isScanning) return;
     _isConnecting = true;
     try {
-      await WakelockPlus.enable();
-      await tvService.connect(
-        ip: tvIp.trim(),
-        port: useSecureWss ? 3001 : 3000,
-        useSecureWss: useSecureWss,
-      );
+      if (tvIp.trim().isNotEmpty) {
+        await WakelockPlus.enable();
+        try {
+          await tvService.connect(
+            ip: tvIp.trim(),
+            port: useSecureWss ? 3001 : 3000,
+            useSecureWss: useSecureWss,
+            timeoutSeconds: 3,
+          );
+          return;
+        } catch (_) {
+          _consecutiveFailures++;
+        }
+      }
+
+      // Neu IP cu khong vao duoc (vi du Tivi vua doi IP Wi-Fi), tu quet tim IP moi
+      if (_consecutiveFailures == 1 || _consecutiveFailures % 3 == 0) {
+        connectionStatus = 'IP cũ không phản hồi, đang tự tìm IP mới của Tivi LG...';
+        notifyListeners();
+        final found = await LgTvScanner.scan();
+        if (found.isNotEmpty) {
+          discoveredTvs = found;
+          final tv = found.first;
+          tvIp = tv.ip;
+          tvPort = tv.port;
+          useSecureWss = tv.useSecureWss;
+          final prefs = await SharedPreferences.getInstance();
+          await prefs.setString('tv_ip', tvIp);
+          await prefs.setInt('tv_port', tvPort);
+          await prefs.setBool('tv_wss', useSecureWss);
+          notifyListeners();
+
+          await tvService.connect(
+            ip: tvIp,
+            port: tvPort,
+            useSecureWss: useSecureWss,
+            timeoutSeconds: 5,
+          );
+        }
+      }
     } catch (_) {
-      // Tivi dang tat nguon; se tu thu lai sau 6 giay
+      // Tivi dang tat nguon; se tu thu lai o chu ky ke tiep
     } finally {
       _isConnecting = false;
       notifyListeners();
@@ -189,6 +230,7 @@ class KidsGuardController extends ChangeNotifier {
   }) async {
     _userDisconnectedManually = false;
     _isConnecting = true;
+    _consecutiveFailures = 0;
     tvIp = ip.trim();
     tvPort = port;
     useSecureWss = secureWss;

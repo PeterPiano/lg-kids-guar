@@ -12,17 +12,20 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _tabIndex = 0;
   late TextEditingController _ipCtrl;
-  bool _syncedInitialIp = false;
+  final FocusNode _ipFocus = FocusNode();
+  String _lastSyncedIp = '';
 
   @override
   void initState() {
     super.initState();
     _ipCtrl = TextEditingController(text: widget.controller.tvIp);
+    _lastSyncedIp = widget.controller.tvIp;
   }
 
   @override
   void dispose() {
     _ipCtrl.dispose();
+    _ipFocus.dispose();
     super.dispose();
   }
 
@@ -89,8 +92,8 @@ class _HomeScreenState extends State<HomeScreen> {
       animation: widget.controller,
       builder: (context, _) {
         final c = widget.controller;
-        if (c.isInitialized && !_syncedInitialIp) {
-          _syncedInitialIp = true;
+        if (c.isInitialized && !_ipFocus.hasFocus && c.tvIp != _lastSyncedIp) {
+          _lastSyncedIp = c.tvIp;
           _ipCtrl.text = c.tvIp;
         }
         return Scaffold(
@@ -207,6 +210,7 @@ class _HomeScreenState extends State<HomeScreen> {
                                 fontWeight: FontWeight.bold)),
                         onTap: () async {
                           _ipCtrl.text = tv.ip;
+                          _lastSyncedIp = tv.ip;
                           setState(() => c.useSecureWss = tv.useSecureWss);
                           try {
                             await c.connectToTv(
@@ -225,9 +229,10 @@ class _HomeScreenState extends State<HomeScreen> {
                     Expanded(
                       child: TextField(
                         controller: _ipCtrl,
+                        focusNode: _ipFocus,
                         decoration: const InputDecoration(
                           labelText: 'Địa chỉ IP Tivi LG',
-                          hintText: '192.168.1.27',
+                          hintText: '192.168.1.32',
                           border: OutlineInputBorder(),
                           isDense: true,
                         ),
