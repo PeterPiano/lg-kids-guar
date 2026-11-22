@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:wakelock_plus/wakelock_plus.dart';
 
+import 'lg_tv_scanner.dart';
 import 'lg_webos_service.dart';
 
 class GuardedApp {
@@ -26,6 +27,10 @@ class KidsGuardController extends ChangeNotifier {
   bool useSecureWss = false;
   String connectionStatus = 'Chưa kết nối Tivi LG';
   String currentForegroundApp = '';
+
+  bool isScanning = false;
+  String scanMessage = '';
+  List<DiscoveredLgTv> discoveredTvs = [];
 
   int limitMinutes = 60;
   int remainingSeconds = 60 * 60;
@@ -85,6 +90,35 @@ class KidsGuardController extends ChangeNotifier {
 
   bool isAppGuarded(String appId) {
     return apps.any((a) => a.guarded && a.id == appId);
+  }
+
+  Future<void> scanForTvs() async {
+    if (isScanning) return;
+    isScanning = true;
+    discoveredTvs = [];
+    scanMessage = 'Đang quét Tivi LG trong mạng Wi-Fi...';
+    notifyListeners();
+
+    try {
+      final results = await LgTvScanner.scan(
+        onProgress: (msg) {
+          scanMessage = msg;
+          notifyListeners();
+        },
+      );
+      discoveredTvs = results;
+      if (results.isEmpty) {
+        scanMessage =
+            'Không tìm thấy Tivi LG. Hãy kiểm tra Tivi đã bật nguồn, chung Wi-Fi và đã bật "LG Connect Apps".';
+      } else {
+        scanMessage = 'Tìm thấy ${results.length} Tivi LG — chạm vào Tivi bên dưới để kết nối.';
+      }
+    } catch (e) {
+      scanMessage = 'Lỗi khi quét mạng: $e';
+    } finally {
+      isScanning = false;
+      notifyListeners();
+    }
   }
 
   Future<void> connectToTv({

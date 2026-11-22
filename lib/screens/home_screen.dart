@@ -145,11 +145,75 @@ class _HomeScreenState extends State<HomeScreen> {
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                Text('Kết nối Tivi LG webOS',
-                    style: Theme.of(context).textTheme.titleMedium),
-                const SizedBox(height: 8),
+                Row(
+                  children: [
+                    Expanded(
+                      child: Text('Kết nối Tivi LG webOS',
+                          style: Theme.of(context).textTheme.titleMedium),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: c.isScanning ? null : () => c.scanForTvs(),
+                      icon: c.isScanning
+                          ? const SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.wifi_find, size: 18),
+                      label: Text(c.isScanning ? 'Đang quét...' : 'Quét Tivi LG'),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
                 Text(c.connectionStatus,
                     style: Theme.of(context).textTheme.bodySmall),
+                if (c.scanMessage.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  Text(
+                    c.scanMessage,
+                    style: TextStyle(
+                      fontSize: 12,
+                      color: c.discoveredTvs.isNotEmpty
+                          ? Colors.green.shade700
+                          : Colors.orange.shade800,
+                      fontWeight: FontWeight.w500,
+                    ),
+                  ),
+                ],
+                if (c.discoveredTvs.isNotEmpty) ...[
+                  const SizedBox(height: 8),
+                  for (final tv in c.discoveredTvs)
+                    Container(
+                      margin: const EdgeInsets.only(bottom: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.green.shade50,
+                        borderRadius: BorderRadius.circular(12),
+                        border: Border.all(color: Colors.green.shade200),
+                      ),
+                      child: ListTile(
+                        dense: true,
+                        leading: const Icon(Icons.tv, color: Colors.green),
+                        title: Text(tv.label,
+                            style: const TextStyle(
+                                fontSize: 13, fontWeight: FontWeight.w600)),
+                        trailing: const Text('Chọn',
+                            style: TextStyle(
+                                color: Color(0xFFA50034),
+                                fontWeight: FontWeight.bold)),
+                        onTap: () async {
+                          _ipCtrl.text = tv.ip;
+                          setState(() => c.useSecureWss = tv.useSecureWss);
+                          try {
+                            await c.connectToTv(
+                              ip: tv.ip,
+                              port: tv.port,
+                              secureWss: tv.useSecureWss,
+                            );
+                          } catch (_) {}
+                        },
+                      ),
+                    ),
+                ],
                 const SizedBox(height: 12),
                 Row(
                   children: [
