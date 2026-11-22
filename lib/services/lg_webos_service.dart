@@ -5,9 +5,11 @@ import 'dart:io';
 import 'package:shared_preferences/shared_preferences.dart';
 
 /// Client ket noi truc tiep LG webOS TV qua giao thuc SSAP WebSocket
-/// Ho tro ca wss://<ip>:3001 (firmware 2022+ tu ky chung chi) va ws://<ip>:3000
+/// Ho tro wss://<ip>:3001 (webOS 2022+) va ws://<ip>:3000
+/// Ho tro Pointer Input Socket (phim HOME / EXIT) va createAlert (hop thoai giua man hinh Tivi)
 class LgWebOsService {
   WebSocket? _socket;
+  WebSocket? _pointerSocket;
   int _msgId = 1;
   bool _isRegistered = false;
   String? _clientKey;
@@ -40,19 +42,20 @@ class LgWebOsService {
     await disconnect();
 
     final prefs = await SharedPreferences.getInstance();
-    // Dung key theo IP neu co, neu DHCP doi IP thi dung lai key gan nhat
-    _clientKey = prefs.getString('$_keyPrefix$ip') ?? prefs.getString(_lastKeyPref);
+    _clientKey =
+        prefs.getString('$_keyPrefix$ip') ?? prefs.getString(_lastKeyPref);
 
     final scheme = useSecureWss ? 'wss' : 'ws';
     final uri = '$scheme://$ip:$port';
     _emitStatus('Đang kết nối $ip...');
-    _emitLog('CONNECT -> $uri (hasKey=${_clientKey != null && _clientKey!.isNotEmpty})');
+    _emitLog(
+        'CONNECT -> $uri (hasKey=${_clientKey != null && _clientKey!.isNotEmpty})');
 
     try {
       if (useSecureWss) {
         final httpClient = HttpClient()
           ..badCertificateCallback =
-              (X509Certificate cert, String host, int p) => host == ip;
+              (X509Certificate cert, String host, int p) => true;
         _socket = await WebSocket.connect(uri, customClient: httpClient)
             .timeout(Duration(seconds: timeoutSeconds));
       } else {
@@ -95,11 +98,13 @@ class LgWebOsService {
           'LAUNCH_WEBAPP',
           'APP_TO_APP',
           'CLOSE',
-          'CONTROL_POWER',
+          'CONTROL_INPUT_MEDIA_PLAYBACK',
+          'CONTROL_INPUT_TV',
+          'CONTROL_MOUSE_AND_KEYBOARD',
           'READ_INSTALLED_APPS',
           'READ_RUNNING_APPS',
           'WRITE_NOTIFICATION_TOAST',
-          'CONTROL_INPUT_TV',
+          'WRITE_NOTIFICATION_ALERT',
         ],
       },
     };
@@ -138,6 +143,7 @@ class LgWebOsService {
         _emitStatus('Đã kết nối Tivi LG ($ip)');
         _emitLog('RECV <- registered (đã lưu client-key dùng chung)');
         subscribeForegroundApp();
+        _requestPointerSocket();
       } else if (type == 'response') {
         if (payload['pairingType'] == 'PROMPT') {
           _emitStatus('Đang chờ bấm Chấp nhận trên màn hình Tivi LG...');
@@ -147,11 +153,52 @@ class LgWebOsService {
           _foregroundAppController.add(appId);
           _emitLog('RECV <- foregroundApp: $appId');
         }
+        if (payload.containsKey('socketPath')) {
+          final socketPath = payload['socketPath'] as String? ?? '';
+          if (socketPath.isNotEmpty) {
+            _connectPointerSocket(socketPath);
+          }
+        }
       } else if (type == 'error') {
         _emitLog('ERROR <- ${data['error']}');
       }
     } catch (e) {
       _emitLog('PARSE_ERR <- $e');
+    }
+  }
+
+  void _requestPointerSocket() {
+    if (!isConnected) return;
+    _sendRaw({
+      'type': 'request',
+      'id': 'ptr_${_msgId++}',
+      'uri': 'ssap://com.webos.service.networkinput/getPointerInputSocket',
+    });
+    _emitLog('REQ -> getPointerInputSocket');
+  }
+
+  Future<void> _connectPointerSocket(String socketPath) async {
+    try {
+      await _pointerSocket?.close();
+      if (socketPath.startsWith('wss://')) {
+        final httpClient = HttpClient()
+          ..badCertificateCallback =
+              (X509Certificate cert, String host, int p) => true;
+        _pointerSocket =
+            await WebSocket.connect(socketPath, customClient: httpClient)
+                .timeout(const Duration(seconds: 5));
+      } else {
+        _pointerSocket = await WebSocket.connect(socketPath)
+            .timeout(const Duration(seconds: 5));
+      }
+      _pointerSocket!.listen(
+        (_) {},
+        onError: (_) => _pointerSocket = null,
+        onDone: () => _pointerSocket = null,
+      );
+      _emitLog('PTR -> Đã kết nối kênh phím điều khiển Remote');
+    } catch (e) {
+      _emitLog('PTR_ERR -> $e');
     }
   }
 
@@ -164,6 +211,29 @@ class LgWebOsService {
     _emitLog('SUB -> ssap://com.webos.applicationManager/getForegroundAppInfo');
   }
 
+  void pollForegroundApp() {
+    if (!isConnected) return;
+    _sendRaw({
+      'type': 'request',
+      'id': 'poll_fg_${_msgId++}',
+      'uri': 'ssap://com.webos.applicationManager/getForegroundAppInfo',
+    });
+  }
+
+  void sendRemoteButton(String buttonName) {
+    if (_pointerSocket == null) {
+      _requestPointerSocket();
+      return;
+    }
+    try {
+      _pointerSocket!.add('type:button\nname:$buttonName\n\n');
+      _emitLog('BTN -> $buttonName');
+    } catch (_) {
+      _pointerSocket = null;
+      _requestPointerSocket();
+    }
+  }
+
   void showToast(String message) {
     if (!isConnected) return;
     _sendRaw({
@@ -173,6 +243,24 @@ class LgWebOsService {
       'payload': {'message': message},
     });
     _emitLog('SEND -> createToast("$message")');
+  }
+
+  /// Hien hop thoai thong bao lon giua man hinh Tivi LG
+  void showAlert({required String message, String buttonLabel = 'Đã hiểu'}) {
+    if (!isConnected) return;
+    _sendRaw({
+      'type': 'request',
+      'id': 'alert_${_msgId++}',
+      'uri': 'ssap://system.notifications/createAlert',
+      'payload': {
+        'message': message,
+        'modal': true,
+        'buttons': [
+          {'label': buttonLabel, 'focus': true},
+        ],
+      },
+    });
+    _emitLog('SEND -> createAlert("$message")');
   }
 
   void closeApp(String appId) {
@@ -197,6 +285,35 @@ class LgWebOsService {
     _emitLog('SEND -> system.launcher/launch($appId)');
   }
 
+  void pauseAndStopMedia() {
+    if (!isConnected) return;
+    _sendRaw({
+      'type': 'request',
+      'id': 'pause_${_msgId++}',
+      'uri': 'ssap://media.controls/pause',
+    });
+    _sendRaw({
+      'type': 'request',
+      'id': 'stop_${_msgId++}',
+      'uri': 'ssap://media.controls/stop',
+    });
+  }
+
+  /// Thoat ung dung YouTube ve man hinh chinh (KHONG tat Tivi)
+  void forceKickOutOfApp(String appId) {
+    if (!isConnected) return;
+    pauseAndStopMedia();
+    sendRemoteButton('HOME');
+    closeApp(appId);
+    launchApp('com.webos.app.home');
+    Future<void>.delayed(const Duration(milliseconds: 350), () {
+      if (isConnected) {
+        sendRemoteButton('EXIT');
+      }
+    });
+    _emitLog('KICK -> Thoát $appId về Home (STOP + HOME + EXIT)');
+  }
+
   void _sendRaw(Map<String, dynamic> msg) {
     _socket?.add(jsonEncode(msg));
   }
@@ -214,6 +331,8 @@ class LgWebOsService {
 
   Future<void> disconnect() async {
     _isRegistered = false;
+    await _pointerSocket?.close();
+    _pointerSocket = null;
     await _socket?.close();
     _socket = null;
   }

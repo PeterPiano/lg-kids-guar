@@ -48,6 +48,7 @@ class KidsGuardController extends ChangeNotifier {
   bool warnAt1Min = true;
   bool _sent5MinToast = false;
   bool _sent1MinToast = false;
+  DateTime _lastKickTime = DateTime.fromMillisecondsSinceEpoch(0);
 
   final List<String> logs = [];
 
@@ -60,6 +61,7 @@ class KidsGuardController extends ChangeNotifier {
 
   Timer? _tickTimer;
   Timer? _reconnectTimer;
+  Timer? _lockEnforceTimer;
   StreamSubscription<String>? _fgSub;
   StreamSubscription<String>? _statusSub;
   StreamSubscription<String>? _logSub;
@@ -104,6 +106,7 @@ class KidsGuardController extends ChangeNotifier {
     _fgSub = tvService.foregroundAppStream.listen(_onForegroundAppChanged);
     _startTicker();
     _startAutoReconnectLoop();
+    _startLockEnforceLoop();
     notifyListeners();
 
     if (autoReconnect && _hasPairedOnce) {
@@ -114,7 +117,34 @@ class KidsGuardController extends ChangeNotifier {
   bool get isConnected => tvService.isConnected;
 
   bool isAppGuarded(String appId) {
-    return apps.any((a) => a.guarded && a.id == appId);
+    final lower = appId.toLowerCase();
+    if (lower.isEmpty) return false;
+    for (final a in apps) {
+      if (!a.guarded) continue;
+      if (a.id.toLowerCase() == lower) return true;
+      if (a.id == 'youtube.leanback.v4' &&
+          lower.contains('youtube') &&
+          !lower.contains('kids')) {
+        return true;
+      }
+      if (a.id == 'youtube.kids.leanback' &&
+          lower.contains('youtube') &&
+          lower.contains('kids')) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  void _startLockEnforceLoop() {
+    _lockEnforceTimer?.cancel();
+    _lockEnforceTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+      if (!isConnected || !isLocked) return;
+      tvService.pollForegroundApp();
+      if (isAppGuarded(currentForegroundApp)) {
+        _enforceLockOnTv(currentForegroundApp, isRetry: true);
+      }
+    });
   }
 
   void _startAutoReconnectLoop() {
@@ -132,8 +162,6 @@ class KidsGuardController extends ChangeNotifier {
     });
   }
 
-  /// Thu ket noi IP cu truoc; neu IP cu khong phan hoi (do router doi IP DHCP)
-  /// se tu dong quet tim IP moi cua Tivi LG va ket noi bang client-key da luu
   Future<void> _autoConnectOrRediscover() async {
     if (_isConnecting || isConnected || isScanning) return;
     _isConnecting = true;
@@ -153,9 +181,9 @@ class KidsGuardController extends ChangeNotifier {
         }
       }
 
-      // Neu IP cu khong vao duoc (vi du Tivi vua doi IP Wi-Fi), tu quet tim IP moi
       if (_consecutiveFailures == 1 || _consecutiveFailures % 3 == 0) {
-        connectionStatus = 'IP cũ không phản hồi, đang tự tìm IP mới của Tivi LG...';
+        connectionStatus =
+            'IP cũ không phản hồi, đang tự tìm IP mới của Tivi LG...';
         notifyListeners();
         final found = await LgTvScanner.scan();
         if (found.isNotEmpty) {
@@ -179,7 +207,6 @@ class KidsGuardController extends ChangeNotifier {
         }
       }
     } catch (_) {
-      // Tivi dang tat nguon; se tu thu lai o chu ky ke tiep
     } finally {
       _isConnecting = false;
       notifyListeners();
@@ -276,11 +303,11 @@ class KidsGuardController extends ChangeNotifier {
         remainingSeconds--;
         if (warnAt5Min && remainingSeconds == 300 && !_sent5MinToast) {
           _sent5MinToast = true;
-          tvService.showToast('Còn 5 phút nữa sẽ khóa YouTube nhé!');
+          tvService.showToast('Còn 5 phút nữa sẽ hết giờ xem YouTube nhé!');
         }
         if (warnAt1Min && remainingSeconds == 60 && !_sent1MinToast) {
           _sent1MinToast = true;
-          tvService.showToast('Còn 1 phút nữa sẽ khóa YouTube!');
+          tvService.showToast('Còn 1 phút nữa sẽ hết giờ xem YouTube!');
         }
         if (remainingSeconds == 0) {
           _lockNow();
@@ -301,13 +328,25 @@ class KidsGuardController extends ChangeNotifier {
   }
 
   void _enforceLockOnTv(String appId, {required bool isRetry}) {
+    final now = DateTime.now();
+    if (isRetry && now.difference(_lastKickTime).inMilliseconds < 2500) {
+      return;
+    }
+    _lastKickTime = now;
+
     final targetId = appId.isNotEmpty ? appId : 'youtube.leanback.v4';
-    tvService.showToast(
-      isRetry
-          ? 'Ứng dụng đang bị khóa! Hãy nhờ bố mẹ nhập mật khẩu.'
-          : 'Đã hết giờ xem! Ứng dụng đã bị khóa.',
-    );
-    tvService.closeApp(targetId);
+    tvService.forceKickOutOfApp(targetId);
+
+    final msg = isRetry
+        ? 'Bạn đã xem hết giờ, vui lòng tắt tivi nghỉ ngơi! Hãy nhờ bố mẹ nhập mật khẩu để mở lại.'
+        : 'Bạn đã xem hết giờ, vui lòng tắt tivi nghỉ ngơi.';
+
+    tvService.showToast(msg);
+    Future<void>.delayed(const Duration(milliseconds: 500), () {
+      if (isConnected) {
+        tvService.showAlert(message: msg, buttonLabel: 'Đóng');
+      }
+    });
   }
 
   bool verifyPin(String inputPin) => inputPin.trim() == _parentPin;
@@ -325,7 +364,7 @@ class KidsGuardController extends ChangeNotifier {
       _sent1MinToast = false;
     }
     await _persistState();
-    tvService.showToast('Bố mẹ đã mở khóa ứng dụng.');
+    tvService.showToast('Bố mẹ đã mở khóa YouTube.');
     notifyListeners();
     return true;
   }
@@ -378,6 +417,7 @@ class KidsGuardController extends ChangeNotifier {
   void dispose() {
     _tickTimer?.cancel();
     _reconnectTimer?.cancel();
+    _lockEnforceTimer?.cancel();
     _fgSub?.cancel();
     _statusSub?.cancel();
     _logSub?.cancel();
