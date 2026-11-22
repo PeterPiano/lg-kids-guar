@@ -24,11 +24,17 @@ jobs:
         with:
           channel: 'stable'
 
-      - name: Generate Android Gradle scaffolding & keep Manifest permissions
+      - name: Generate Android Gradle scaffolding & keep Manifest + Custom App Icons
         run: |
           cp android/app/src/main/AndroidManifest.xml /tmp/AndroidManifest.xml
+          if [ -d android/app/src/main/res ]; then
+            cp -r android/app/src/main/res /tmp/custom_res
+          fi
           flutter create . --platforms=android --project-name lg_kids_guard
           cp /tmp/AndroidManifest.xml android/app/src/main/AndroidManifest.xml
+          if [ -d /tmp/custom_res ]; then
+            cp -r /tmp/custom_res/* android/app/src/main/res/
+          fi
 
       - name: Install dependencies
         run: flutter pub get
