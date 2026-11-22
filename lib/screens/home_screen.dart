@@ -12,20 +12,31 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> {
   int _tabIndex = 0;
   late TextEditingController _ipCtrl;
+  late TextEditingController _customMinCtrl;
+  late TextEditingController _customMsgCtrl;
   final FocusNode _ipFocus = FocusNode();
+  final FocusNode _msgFocus = FocusNode();
   String _lastSyncedIp = '';
+  bool _syncedInitialSettings = false;
 
   @override
   void initState() {
     super.initState();
     _ipCtrl = TextEditingController(text: widget.controller.tvIp);
+    _customMinCtrl =
+        TextEditingController(text: widget.controller.limitMinutes.toString());
+    _customMsgCtrl =
+        TextEditingController(text: widget.controller.customLockMessage);
     _lastSyncedIp = widget.controller.tvIp;
   }
 
   @override
   void dispose() {
     _ipCtrl.dispose();
+    _customMinCtrl.dispose();
+    _customMsgCtrl.dispose();
     _ipFocus.dispose();
+    _msgFocus.dispose();
     super.dispose();
   }
 
@@ -92,6 +103,13 @@ class _HomeScreenState extends State<HomeScreen> {
       animation: widget.controller,
       builder: (context, _) {
         final c = widget.controller;
+        if (c.isInitialized && !_syncedInitialSettings) {
+          _syncedInitialSettings = true;
+          _customMinCtrl.text = c.limitMinutes.toString();
+          if (!_msgFocus.hasFocus) {
+            _customMsgCtrl.text = c.customLockMessage;
+          }
+        }
         if (c.isInitialized && !_ipFocus.hasFocus && c.tvIp != _lastSyncedIp) {
           _lastSyncedIp = c.tvIp;
           _ipCtrl.text = c.tvIp;
@@ -232,7 +250,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         focusNode: _ipFocus,
                         decoration: const InputDecoration(
                           labelText: 'Địa chỉ IP Tivi LG',
-                          hintText: '192.168.1.32',
+                          hintText: 'Ví dụ: 192.168.1.100',
                           border: OutlineInputBorder(),
                           isDense: true,
                         ),
@@ -268,6 +286,12 @@ class _HomeScreenState extends State<HomeScreen> {
                   title: const Text('Tự động kết nối lại khi mở app / bật Tivi'),
                   value: c.autoReconnect,
                   onChanged: (v) => c.setAutoReconnect(v),
+                ),
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text('Tự reset về 00:00 khi mất kết nối / tắt Tivi'),
+                  value: c.resetTimerOnDisconnect,
+                  onChanged: (v) => c.setResetTimerOnDisconnect(v),
                 ),
               ],
             ),
@@ -340,9 +364,50 @@ class _HomeScreenState extends State<HomeScreen> {
                         selected: c.limitMinutes == mins,
                         onSelected: (_) => _showPinDialog(
                           title: 'Đặt giới hạn $mins phút',
-                          onSubmit: (pin) => c.updateLimitMinutes(pin, mins),
+                          onSubmit: (pin) async {
+                            final ok = await c.updateLimitMinutes(pin, mins);
+                            if (ok) _customMinCtrl.text = mins.toString();
+                            return ok;
+                          },
                         ),
                       ),
+                  ],
+                ),
+                const SizedBox(height: 14),
+                Row(
+                  children: [
+                    Expanded(
+                      child: TextField(
+                        controller: _customMinCtrl,
+                        keyboardType: TextInputType.number,
+                        decoration: const InputDecoration(
+                          labelText: 'Hẹn giờ tùy chỉnh (phút)',
+                          hintText: 'Ví dụ: 20, 45, 120',
+                          border: OutlineInputBorder(),
+                          isDense: true,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(width: 8),
+                    FilledButton.tonal(
+                      onPressed: () {
+                        final parsed = int.tryParse(_customMinCtrl.text.trim());
+                        if (parsed == null || parsed < 1 || parsed > 600) {
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                  'Vui lòng nhập số phút hợp lệ (từ 1 đến 600).'),
+                            ),
+                          );
+                          return;
+                        }
+                        _showPinDialog(
+                          title: 'Đặt hẹn giờ $parsed phút',
+                          onSubmit: (pin) => c.updateLimitMinutes(pin, parsed),
+                        );
+                      },
+                      child: const Text('Đặt giờ'),
+                    ),
                   ],
                 ),
                 const SizedBox(height: 16),
@@ -362,8 +427,8 @@ class _HomeScreenState extends State<HomeScreen> {
                         label: Text(c.isLocked ? 'Mở khóa (PIN)' : 'Khóa ngay'),
                       ),
                     ),
-                    if (c.isLocked) ...[
-                      const SizedBox(width: 8),
+                    const SizedBox(width: 8),
+                    if (c.isLocked)
                       OutlinedButton(
                         onPressed: () => _showPinDialog(
                           title: 'Gia hạn thêm 15 phút',
@@ -371,8 +436,32 @@ class _HomeScreenState extends State<HomeScreen> {
                               c.unlockWithPin(pin, addMinutes: 15),
                         ),
                         child: const Text('+15 phút'),
+                      )
+                    else
+                      OutlinedButton.icon(
+                        onPressed: () async {
+                          if (!c.isConnected) {
+                            await c.resetTimerToZero();
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text('Đã đưa đồng hồ về 00:00.'),
+                              ),
+                            );
+                          } else {
+                            _showPinDialog(
+                              title: 'Reset đồng hồ về 00:00',
+                              onSubmit: (pin) async {
+                                if (!c.verifyPin(pin)) return false;
+                                await c.resetTimerToZero();
+                                return true;
+                              },
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.restart_alt, size: 18),
+                        label: const Text('Reset 00:00'),
                       ),
-                    ],
                   ],
                 ),
               ],
@@ -412,6 +501,88 @@ class _HomeScreenState extends State<HomeScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Tùy chỉnh câu thông báo trên Tivi',
+                    style: TextStyle(fontWeight: FontWeight.bold)),
+                const SizedBox(height: 6),
+                Text(
+                  'Câu này sẽ hiển thị trên màn hình Tivi LG khi hết giờ hoặc khi bấm Khóa ngay.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                TextField(
+                  controller: _customMsgCtrl,
+                  focusNode: _msgFocus,
+                  maxLines: 3,
+                  maxLength: 160,
+                  decoration: const InputDecoration(
+                    labelText: 'Nội dung thông báo trên Tivi',
+                    hintText: KidsGuardController.defaultLockMessage,
+                    border: OutlineInputBorder(),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    FilledButton(
+                      onPressed: () async {
+                        final ok = await c
+                            .updateCustomLockMessage(_customMsgCtrl.text);
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(ok
+                                ? 'Đã lưu câu thông báo mới!'
+                                : 'Nội dung thông báo không được để trống.'),
+                          ),
+                        );
+                      },
+                      child: const Text('Lưu thông báo'),
+                    ),
+                    OutlinedButton(
+                      onPressed: () async {
+                        await c.updateCustomLockMessage(_customMsgCtrl.text);
+                        if (!c.isConnected) {
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content:
+                                  Text('Hãy kết nối Tivi LG trước khi gửi thử.'),
+                            ),
+                          );
+                          return;
+                        }
+                        c.testCustomMessageOnTv();
+                      },
+                      child: const Text('Gửi thử lên Tivi'),
+                    ),
+                    TextButton(
+                      onPressed: () async {
+                        await c.resetCustomLockMessage();
+                        _customMsgCtrl.text = c.customLockMessage;
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          const SnackBar(
+                            content: Text('Đã khôi phục câu thông báo mặc định.'),
+                          ),
+                        );
+                      },
+                      child: const Text('Mặc định'),
+                    ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),

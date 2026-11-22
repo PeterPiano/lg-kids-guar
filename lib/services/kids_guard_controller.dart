@@ -20,12 +20,16 @@ class GuardedApp {
 }
 
 class KidsGuardController extends ChangeNotifier {
+  static const String defaultLockMessage =
+      'Bạn đã xem hết giờ, vui lòng tắt tivi nghỉ ngơi.';
+
   final LgWebOsService tvService = LgWebOsService();
 
-  String tvIp = '192.168.1.32';
+  String tvIp = '';
   int tvPort = 3001;
   bool useSecureWss = true;
   bool autoReconnect = true;
+  bool resetTimerOnDisconnect = true;
   bool _hasPairedOnce = false;
   bool _userDisconnectedManually = false;
   bool _isConnecting = false;
@@ -40,9 +44,10 @@ class KidsGuardController extends ChangeNotifier {
   List<DiscoveredLgTv> discoveredTvs = [];
 
   int limitMinutes = 60;
-  int remainingSeconds = 60 * 60;
+  int remainingSeconds = 0;
   bool isLocked = false;
   String _parentPin = '1234';
+  String customLockMessage = defaultLockMessage;
 
   bool warnAt5Min = true;
   bool warnAt1Min = true;
@@ -72,16 +77,25 @@ class KidsGuardController extends ChangeNotifier {
 
   Future<void> _init() async {
     final prefs = await SharedPreferences.getInstance();
-    tvIp = prefs.getString('tv_ip') ?? tvIp;
-    tvPort = prefs.getInt('tv_port') ?? tvPort;
+    tvIp = prefs.getString('tv_ip') ?? '';
+    tvPort = prefs.getInt('tv_port') ?? 3001;
     useSecureWss = prefs.getBool('tv_wss') ?? true;
     autoReconnect = prefs.getBool('auto_reconnect') ?? true;
+    resetTimerOnDisconnect =
+        prefs.getBool('reset_timer_on_disconnect') ?? true;
     _hasPairedOnce = (prefs.getBool('has_paired_once') ?? false) ||
         await tvService.hasSavedClientKey();
     limitMinutes = prefs.getInt('limit_minutes') ?? 60;
-    remainingSeconds = prefs.getInt('remaining_seconds') ?? (limitMinutes * 60);
     isLocked = prefs.getBool('is_locked') ?? false;
+    remainingSeconds = resetTimerOnDisconnect
+        ? 0
+        : (prefs.getInt('remaining_seconds') ?? (limitMinutes * 60));
+    if (resetTimerOnDisconnect) {
+      isLocked = false;
+    }
     _parentPin = prefs.getString('parent_pin') ?? '1234';
+    final savedMsg = prefs.getString('custom_lock_message')?.trim() ?? '';
+    customLockMessage = savedMsg.isNotEmpty ? savedMsg : defaultLockMessage;
     isInitialized = true;
 
     _statusSub = tvService.statusStream.listen((status) async {
@@ -93,6 +107,9 @@ class KidsGuardController extends ChangeNotifier {
           final p = await SharedPreferences.getInstance();
           await p.setBool('has_paired_once', true);
         }
+      } else if (resetTimerOnDisconnect &&
+          status.contains('Đã ngắt kết nối')) {
+        await resetTimerToZero();
       }
       notifyListeners();
     });
@@ -115,6 +132,27 @@ class KidsGuardController extends ChangeNotifier {
   }
 
   bool get isConnected => tvService.isConnected;
+
+  Future<void> setResetTimerOnDisconnect(bool value) async {
+    resetTimerOnDisconnect = value;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setBool('reset_timer_on_disconnect', value);
+    if (value && !isConnected) {
+      await resetTimerToZero();
+    }
+    notifyListeners();
+  }
+
+  /// Dua dong ho ve 00:00 va huy trang thai khoa (hoat dong ke ca khi chua ket noi Tivi)
+  Future<void> resetTimerToZero() async {
+    remainingSeconds = 0;
+    isLocked = false;
+    _sent5MinToast = false;
+    _sent1MinToast = false;
+    currentForegroundApp = isConnected ? currentForegroundApp : '';
+    await _persistState();
+    notifyListeners();
+  }
 
   bool isAppGuarded(String appId) {
     final lower = appId.toLowerCase();
@@ -220,6 +258,29 @@ class KidsGuardController extends ChangeNotifier {
     notifyListeners();
   }
 
+  Future<bool> updateCustomLockMessage(String message) async {
+    final cleaned = message.trim();
+    if (cleaned.isEmpty) return false;
+    customLockMessage = cleaned;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('custom_lock_message', customLockMessage);
+    notifyListeners();
+    return true;
+  }
+
+  Future<void> resetCustomLockMessage() async {
+    customLockMessage = defaultLockMessage;
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('custom_lock_message', customLockMessage);
+    notifyListeners();
+  }
+
+  void testCustomMessageOnTv() {
+    if (!isConnected) return;
+    tvService.showToast(customLockMessage);
+    tvService.showAlert(message: customLockMessage, buttonLabel: 'Đóng');
+  }
+
   Future<void> scanForTvs() async {
     if (isScanning) return;
     isScanning = true;
@@ -282,6 +343,9 @@ class KidsGuardController extends ChangeNotifier {
     _userDisconnectedManually = true;
     await tvService.disconnect();
     await WakelockPlus.disable();
+    if (resetTimerOnDisconnect) {
+      await resetTimerToZero();
+    }
     notifyListeners();
   }
 
@@ -337,9 +401,12 @@ class KidsGuardController extends ChangeNotifier {
     final targetId = appId.isNotEmpty ? appId : 'youtube.leanback.v4';
     tvService.forceKickOutOfApp(targetId);
 
+    final baseMsg = customLockMessage.trim().isNotEmpty
+        ? customLockMessage.trim()
+        : defaultLockMessage;
     final msg = isRetry
-        ? 'Bạn đã xem hết giờ, vui lòng tắt tivi nghỉ ngơi! Hãy nhờ bố mẹ nhập mật khẩu để mở lại.'
-        : 'Bạn đã xem hết giờ, vui lòng tắt tivi nghỉ ngơi.';
+        ? '$baseMsg (Hãy nhờ bố mẹ nhập mật khẩu để mở lại)'
+        : baseMsg;
 
     tvService.showToast(msg);
     Future<void>.delayed(const Duration(milliseconds: 500), () {
@@ -376,7 +443,7 @@ class KidsGuardController extends ChangeNotifier {
   }
 
   Future<bool> updateLimitMinutes(String pin, int minutes) async {
-    if (!verifyPin(pin) || minutes < 1) return false;
+    if (!verifyPin(pin) || minutes < 1 || minutes > 600) return false;
     limitMinutes = minutes;
     remainingSeconds = minutes * 60;
     isLocked = false;
