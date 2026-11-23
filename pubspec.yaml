@@ -1,7 +1,7 @@
 name: lg_kids_guard
 description: Ung dung di dong ket noi Tivi LG webOS, gioi han thoi gian xem YouTube (60 phut) va khoa ung dung bang mat khau phu huynh.
 publish_to: 'none'
-version: 1.0.0+1
+version: 1.1.0+2
 
 environment:
   sdk: '>=3.2.0 <4.0.0'
@@ -12,6 +12,7 @@ dependencies:
   web_socket_channel: ^3.0.1
   shared_preferences: ^2.3.2
   wakelock_plus: ^1.2.8
+  flutter_background_service: ^5.1.0
 
 dev_dependencies:
   flutter_test:

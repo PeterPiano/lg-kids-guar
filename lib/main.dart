@@ -1,9 +1,11 @@
 import 'package:flutter/material.dart';
 import 'screens/home_screen.dart';
+import 'services/background_guard_service.dart';
 import 'services/kids_guard_controller.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
+  await initializeGuardBackgroundService();
   runApp(const LgKidsGuardApp());
 }
 
