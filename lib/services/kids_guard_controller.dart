@@ -54,6 +54,7 @@ class KidsGuardController extends ChangeNotifier {
   bool _sent5MinToast = false;
   bool _sent1MinToast = false;
   DateTime _lastKickTime = DateTime.fromMillisecondsSinceEpoch(0);
+  DateTime _lastAlertTime = DateTime.fromMillisecondsSinceEpoch(0);
 
   final List<String> logs = [];
 
@@ -143,7 +144,6 @@ class KidsGuardController extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// Dua dong ho ve 00:00 va huy trang thai khoa (hoat dong ke ca khi chua ket noi Tivi)
   Future<void> resetTimerToZero() async {
     remainingSeconds = 0;
     isLocked = false;
@@ -176,12 +176,9 @@ class KidsGuardController extends ChangeNotifier {
 
   void _startLockEnforceLoop() {
     _lockEnforceTimer?.cancel();
-    _lockEnforceTimer = Timer.periodic(const Duration(seconds: 3), (_) {
+    _lockEnforceTimer = Timer.periodic(const Duration(seconds: 4), (_) {
       if (!isConnected || !isLocked) return;
       tvService.pollForegroundApp();
-      if (isAppGuarded(currentForegroundApp)) {
-        _enforceLockOnTv(currentForegroundApp, isRetry: true);
-      }
     });
   }
 
@@ -277,7 +274,6 @@ class KidsGuardController extends ChangeNotifier {
 
   void testCustomMessageOnTv() {
     if (!isConnected) return;
-    tvService.showToast(customLockMessage);
     tvService.showAlert(message: customLockMessage, buttonLabel: 'Đóng');
   }
 
@@ -393,27 +389,28 @@ class KidsGuardController extends ChangeNotifier {
 
   void _enforceLockOnTv(String appId, {required bool isRetry}) {
     final now = DateTime.now();
-    if (isRetry && now.difference(_lastKickTime).inMilliseconds < 2500) {
+    if (isRetry && now.difference(_lastKickTime).inMilliseconds < 4000) {
       return;
     }
     _lastKickTime = now;
 
     final targetId = appId.isNotEmpty ? appId : 'youtube.leanback.v4';
     tvService.forceKickOutOfApp(targetId);
+    currentForegroundApp = 'com.webos.app.home';
 
-    final baseMsg = customLockMessage.trim().isNotEmpty
+    final msg = customLockMessage.trim().isNotEmpty
         ? customLockMessage.trim()
         : defaultLockMessage;
-    final msg = isRetry
-        ? '$baseMsg (Hãy nhờ bố mẹ nhập mật khẩu để mở lại)'
-        : baseMsg;
 
-    tvService.showToast(msg);
-    Future<void>.delayed(const Duration(milliseconds: 500), () {
-      if (isConnected) {
-        tvService.showAlert(message: msg, buttonLabel: 'Đóng');
-      }
-    });
+    // Chi hien dung 1 hop thoai gon gang giua man hinh (khong hien kem toast goc tren, khong chong lop)
+    if (!isRetry || now.difference(_lastAlertTime).inSeconds >= 8) {
+      _lastAlertTime = now;
+      Future<void>.delayed(const Duration(milliseconds: 600), () {
+        if (isConnected) {
+          tvService.showAlert(message: msg, buttonLabel: 'Đóng');
+        }
+      });
+    }
   }
 
   bool verifyPin(String inputPin) => inputPin.trim() == _parentPin;
@@ -431,6 +428,7 @@ class KidsGuardController extends ChangeNotifier {
       _sent1MinToast = false;
     }
     await _persistState();
+    tvService.closeActiveAlert();
     tvService.showToast('Bố mẹ đã mở khóa YouTube.');
     notifyListeners();
     return true;
@@ -450,6 +448,7 @@ class KidsGuardController extends ChangeNotifier {
     _sent5MinToast = false;
     _sent1MinToast = false;
     await _persistState();
+    tvService.closeActiveAlert();
     notifyListeners();
     return true;
   }

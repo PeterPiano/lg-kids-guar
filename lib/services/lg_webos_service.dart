@@ -6,13 +6,14 @@ import 'package:shared_preferences/shared_preferences.dart';
 
 /// Client ket noi truc tiep LG webOS TV qua giao thuc SSAP WebSocket
 /// Ho tro wss://<ip>:3001 (webOS 2022+) va ws://<ip>:3000
-/// Ho tro Pointer Input Socket (phim HOME / EXIT) va createAlert (hop thoai giua man hinh Tivi)
+/// Ho tro Pointer Input Socket (phim HOME / EXIT) va createAlert / closeAlert gon gang
 class LgWebOsService {
   WebSocket? _socket;
   WebSocket? _pointerSocket;
   int _msgId = 1;
   bool _isRegistered = false;
   String? _clientKey;
+  String? _activeAlertId;
 
   final _foregroundAppController = StreamController<String>.broadcast();
   final _statusController = StreamController<String>.broadcast();
@@ -148,6 +149,12 @@ class LgWebOsService {
         if (payload['pairingType'] == 'PROMPT') {
           _emitStatus('Đang chờ bấm Chấp nhận trên màn hình Tivi LG...');
         }
+        if (payload.containsKey('alertId')) {
+          final id = payload['alertId'] as String?;
+          if (id != null && id.isNotEmpty) {
+            _activeAlertId = id;
+          }
+        }
         if (payload.containsKey('appId')) {
           final appId = payload['appId'] as String? ?? '';
           _foregroundAppController.add(appId);
@@ -245,9 +252,22 @@ class LgWebOsService {
     _emitLog('SEND -> createToast("$message")');
   }
 
-  /// Hien hop thoai thong bao lon giua man hinh Tivi LG
-  void showAlert({required String message, String buttonLabel = 'Đã hiểu'}) {
+  void closeActiveAlert() {
+    if (!isConnected || _activeAlertId == null) return;
+    final idToClose = _activeAlertId;
+    _activeAlertId = null;
+    _sendRaw({
+      'type': 'request',
+      'id': 'close_alert_${_msgId++}',
+      'uri': 'ssap://system.notifications/closeAlert',
+      'payload': {'alertId': idToClose},
+    });
+  }
+
+  /// Hien dung 1 hop thoai thong bao gon gang giua man hinh Tivi (tu dong dong hop thoai cu neu co)
+  void showAlert({required String message, String buttonLabel = 'Đóng'}) {
     if (!isConnected) return;
+    closeActiveAlert();
     _sendRaw({
       'type': 'request',
       'id': 'alert_${_msgId++}',
@@ -255,6 +275,7 @@ class LgWebOsService {
       'payload': {
         'message': message,
         'modal': true,
+        'type': 'confirm',
         'buttons': [
           {'label': buttonLabel, 'focus': true},
         ],
@@ -331,6 +352,7 @@ class LgWebOsService {
 
   Future<void> disconnect() async {
     _isRegistered = false;
+    _activeAlertId = null;
     await _pointerSocket?.close();
     _pointerSocket = null;
     await _socket?.close();
