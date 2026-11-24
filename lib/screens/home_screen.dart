@@ -1,4 +1,5 @@
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import '../services/kids_guard_controller.dart';
 
 class HomeScreen extends StatefulWidget {
@@ -16,17 +17,13 @@ class _HomeScreenState extends State<HomeScreen> {
   late TextEditingController _customMsgCtrl;
   late TextEditingController _reminderMinCtrl;
   late TextEditingController _reminderMsgCtrl;
-  late TextEditingController _firebaseUrlCtrl;
-  late TextEditingController _roomCodeCtrl;
-  late TextEditingController _roomSecretCtrl;
+  late TextEditingController _remoteCodeCtrl;
 
   final FocusNode _ipFocus = FocusNode();
   final FocusNode _msgFocus = FocusNode();
   final FocusNode _reminderMinFocus = FocusNode();
   final FocusNode _reminderMsgFocus = FocusNode();
-  final FocusNode _firebaseFocus = FocusNode();
-  final FocusNode _roomFocus = FocusNode();
-  final FocusNode _secretFocus = FocusNode();
+  final FocusNode _remoteCodeFocus = FocusNode();
 
   String _lastSyncedIp = '';
   bool _syncedInitialSettings = false;
@@ -42,9 +39,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _reminderMinCtrl =
         TextEditingController(text: c.periodicReminderMinutes.toString());
     _reminderMsgCtrl = TextEditingController(text: c.periodicReminderMessage);
-    _firebaseUrlCtrl = TextEditingController(text: c.firebaseUrl);
-    _roomCodeCtrl = TextEditingController(text: c.roomCode);
-    _roomSecretCtrl = TextEditingController(text: c.roomSecret);
+    _remoteCodeCtrl = TextEditingController(text: c.pairingCode);
     _selectedCloudMode = c.appMode;
     _lastSyncedIp = c.tvIp;
   }
@@ -56,16 +51,12 @@ class _HomeScreenState extends State<HomeScreen> {
     _customMsgCtrl.dispose();
     _reminderMinCtrl.dispose();
     _reminderMsgCtrl.dispose();
-    _firebaseUrlCtrl.dispose();
-    _roomCodeCtrl.dispose();
-    _roomSecretCtrl.dispose();
+    _remoteCodeCtrl.dispose();
     _ipFocus.dispose();
     _msgFocus.dispose();
     _reminderMinFocus.dispose();
     _reminderMsgFocus.dispose();
-    _firebaseFocus.dispose();
-    _roomFocus.dispose();
-    _secretFocus.dispose();
+    _remoteCodeFocus.dispose();
     super.dispose();
   }
 
@@ -143,9 +134,9 @@ class _HomeScreenState extends State<HomeScreen> {
           if (!_reminderMsgFocus.hasFocus) {
             _reminderMsgCtrl.text = c.periodicReminderMessage;
           }
-          if (!_firebaseFocus.hasFocus) _firebaseUrlCtrl.text = c.firebaseUrl;
-          if (!_roomFocus.hasFocus) _roomCodeCtrl.text = c.roomCode;
-          if (!_secretFocus.hasFocus) _roomSecretCtrl.text = c.roomSecret;
+          if (!_remoteCodeFocus.hasFocus && c.isRemoteMode) {
+            _remoteCodeCtrl.text = c.pairingCode;
+          }
         }
         if (c.isInitialized && !_ipFocus.hasFocus && c.tvIp != _lastSyncedIp) {
           _lastSyncedIp = c.tvIp;
@@ -257,7 +248,7 @@ class _HomeScreenState extends State<HomeScreen> {
                       Expanded(
                         child: Text(
                           c.isHubMode
-                              ? 'Trạm tại nhà (Wi-Fi + Cloud)'
+                              ? 'Trạm tại nhà (Wi-Fi + Từ xa)'
                               : 'Kết nối Tivi LG webOS',
                           style: Theme.of(context).textTheme.titleMedium,
                         ),
@@ -281,13 +272,31 @@ class _HomeScreenState extends State<HomeScreen> {
                   Text(c.connectionStatus,
                       style: Theme.of(context).textTheme.bodySmall),
                   if (c.isHubMode) ...[
-                    const SizedBox(height: 4),
-                    Text(
-                      c.cloudSyncStatus,
-                      style: TextStyle(
-                        fontSize: 12,
-                        color: Colors.blue.shade800,
-                        fontWeight: FontWeight.w600,
+                    const SizedBox(height: 6),
+                    Container(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 10, vertical: 6),
+                      decoration: BoxDecoration(
+                        color: Colors.blue.shade50,
+                        borderRadius: BorderRadius.circular(8),
+                        border: Border.all(color: Colors.blue.shade200),
+                      ),
+                      child: Row(
+                        children: [
+                          Icon(Icons.cloud_done,
+                              size: 16, color: Colors.blue.shade700),
+                          const SizedBox(width: 6),
+                          Expanded(
+                            child: Text(
+                              c.cloudSyncStatus,
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.blue.shade900,
+                                fontWeight: FontWeight.w600,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
                   ],
@@ -602,7 +611,7 @@ class _HomeScreenState extends State<HomeScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        // CARD 1: REMOTE CLOUD CONTROL (4G/5G)
+        // CARD 1: 1-TAP REMOTE CONTROL (NO FIREBASE URL NEEDED!)
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -623,7 +632,7 @@ class _HomeScreenState extends State<HomeScreen> {
                 ),
                 const SizedBox(height: 6),
                 Text(
-                  'Đặt 1 máy ở nhà ở chế độ "Trạm tại nhà" (kết nối Tivi LG) và máy bạn mang đi làm ở chế độ "Từ xa (4G/5G)" dùng chung Mã phòng.',
+                  'Chọn "Trạm tại nhà" trên máy đặt cạnh Wi-Fi nhà, rồi nhập Mã ghép đôi 6 ký tự sang máy bạn mang đi làm ở chế độ "Từ xa (4G/5G)".',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 12),
@@ -646,75 +655,107 @@ class _HomeScreenState extends State<HomeScreen> {
                     ChoiceChip(
                       label: const Text('Từ xa (4G/5G)'),
                       selected: _selectedCloudMode == 'remote',
-                      onSelected: (_) =>
-                          setState(() => _selectedCloudMode = 'remote'),
+                      onSelected: (_) {
+                        setState(() => _selectedCloudMode = 'remote');
+                        if (!c.isRemoteMode) _remoteCodeCtrl.clear();
+                      },
                     ),
                   ],
                 ),
-                if (_selectedCloudMode != 'local') ...[
-                  const SizedBox(height: 12),
+                if (_selectedCloudMode == 'hub') ...[
+                  const SizedBox(height: 14),
+                  Container(
+                    width: double.infinity,
+                    padding: const EdgeInsets.all(14),
+                    decoration: BoxDecoration(
+                      color: Colors.grey.shade100,
+                      borderRadius: BorderRadius.circular(14),
+                      border: Border.all(color: Colors.grey.shade300),
+                    ),
+                    child: Column(
+                      children: [
+                        const Text(
+                          'MÃ GHÉP ĐÔI GIA ĐÌNH',
+                          style: TextStyle(
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: Colors.black54),
+                        ),
+                        const SizedBox(height: 6),
+                        Text(
+                          c.pairingCode,
+                          style: const TextStyle(
+                            fontSize: 28,
+                            fontWeight: FontWeight.w800,
+                            letterSpacing: 3,
+                            color: Color(0xFFA50034),
+                          ),
+                        ),
+                        const SizedBox(height: 10),
+                        Wrap(
+                          spacing: 8,
+                          children: [
+                            OutlinedButton.icon(
+                              onPressed: () {
+                                Clipboard.setData(
+                                    ClipboardData(text: c.pairingCode));
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text(
+                                        'Đã sao chép mã ${c.pairingCode}'),
+                                  ),
+                                );
+                              },
+                              icon: const Icon(Icons.copy, size: 16),
+                              label: const Text('Sao chép mã'),
+                            ),
+                            TextButton.icon(
+                              onPressed: () {
+                                c.generateNewCode();
+                              },
+                              icon: const Icon(Icons.refresh, size: 16),
+                              label: const Text('Đổi mã mới'),
+                            ),
+                          ],
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
+                if (_selectedCloudMode == 'remote') ...[
+                  const SizedBox(height: 14),
                   TextField(
-                    controller: _firebaseUrlCtrl,
-                    focusNode: _firebaseFocus,
+                    controller: _remoteCodeCtrl,
+                    focusNode: _remoteCodeFocus,
+                    textCapitalization: TextCapitalization.characters,
                     decoration: const InputDecoration(
-                      labelText: 'Link Firebase Realtime Database',
-                      hintText: 'https://ten-du-an.firebaseio.com',
+                      labelText: 'Nhập Mã ghép đôi 6 ký tự từ máy ở nhà',
+                      hintText: 'Ví dụ: K8M-492',
                       border: OutlineInputBorder(),
                       isDense: true,
                     ),
-                  ),
-                  const SizedBox(height: 8),
-                  Row(
-                    children: [
-                      Expanded(
-                        child: TextField(
-                          controller: _roomCodeCtrl,
-                          focusNode: _roomFocus,
-                          decoration: const InputDecoration(
-                            labelText: 'Mã phòng gia đình',
-                            hintText: 'VD: nha_hung',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                      const SizedBox(width: 8),
-                      Expanded(
-                        child: TextField(
-                          controller: _roomSecretCtrl,
-                          focusNode: _secretFocus,
-                          obscureText: true,
-                          decoration: const InputDecoration(
-                            labelText: 'Mã bí mật chung',
-                            hintText: 'VD: 8899',
-                            border: OutlineInputBorder(),
-                            isDense: true,
-                          ),
-                        ),
-                      ),
-                    ],
                   ),
                 ],
                 const SizedBox(height: 12),
                 FilledButton.icon(
                   onPressed: () async {
-                    final ok = await c.saveCloudConfig(
+                    final ok = await c.saveCloudMode(
                       mode: _selectedCloudMode,
-                      url: _firebaseUrlCtrl.text,
-                      room: _roomCodeCtrl.text,
-                      secret: _roomSecretCtrl.text,
+                      customCode: _remoteCodeCtrl.text,
                     );
                     if (!mounted) return;
                     ScaffoldMessenger.of(context).showSnackBar(
                       SnackBar(
                         content: Text(ok
                             ? 'Đã áp dụng chế độ thành công!'
-                            : 'Vui lòng nhập đầy đủ Link Firebase và Mã phòng gia đình.'),
+                            : 'Vui lòng nhập đủ Mã ghép đôi 6 ký tự (ví dụ: K8M-492).'),
                       ),
                     );
                   },
-                  icon: const Icon(Icons.save, size: 18),
-                  label: const Text('Lưu chế độ điều khiển'),
+                  icon: const Icon(Icons.check_circle_outline, size: 18),
+                  label: Text(_selectedCloudMode == 'remote'
+                      ? 'Kết nối từ xa ngay'
+                      : 'Áp dụng chế độ'),
                 ),
               ],
             ),

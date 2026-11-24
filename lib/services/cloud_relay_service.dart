@@ -1,48 +1,54 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:math';
 
-/// Dich vu dong bo dam may qua Firebase Realtime Database REST API (khong can native SDK)
-/// Ho tro 2 che do:
-/// - Tram tai nha (hub): day trang thai Tivi len cloud & nhan lenh tu xa
-/// - Dieu khien tu xa (remote): doc trang thai Tivi tu 4G/5G & gui lenh ve Tram tai nha
+/// Dich vu dong bo dam may qua Firebase Realtime Database REST API
+/// Link server duoc gan san an ben trong app; nguoi dung chi can Ma ghep doi 6 ky tu
 class CloudRelayService {
-  static String normalizeDbUrl(String raw) {
-    var url = raw.trim();
-    if (url.isEmpty) return '';
-    if (!url.startsWith('http://') && !url.startsWith('https://')) {
-      url = 'https://$url';
-    }
-    while (url.endsWith('/')) {
-      url = url.substring(0, url.length - 1);
-    }
-    return url;
+  static const String defaultFirebaseDbUrl =
+      'https://remote-tv-gl-default-rtdb.asia-southeast1.firebasedatabase.app';
+
+  static const _alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+  /// Tao ma ghep doi 6 ky tu de doc, vi du: K8M-492
+  static String generatePairingCode() {
+    final rnd = Random.secure();
+    final chars = List<String>.generate(
+      6,
+      (_) => _alphabet[rnd.nextInt(_alphabet.length)],
+    );
+    return '${chars.sublist(0, 3).join()}-${chars.sublist(3, 6).join()}';
   }
 
-  /// Tao ma duong dan an toan tu Ma phong + Ma bi mat
-  static String buildRoomPath(String roomCode, String roomSecret) {
-    final cleanRoom =
-        roomCode.trim().toLowerCase().replaceAll(RegExp(r'[^a-z0-9_-]'), '');
-    final cleanSecret = roomSecret.trim();
-    if (cleanRoom.isEmpty) return '';
-    if (cleanSecret.isEmpty) return cleanRoom;
-    // Bam don gian FNV-1a 32-bit de tranh lo truc tiep ma bi mat trong duong dan
+  /// Chuan hoa ma ghep doi nguoi dung nhap (khong phan biet chu hoa/thuong hay dau gach)
+  static String formatPairingCode(String raw) {
+    final clean = raw.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    if (clean.length == 6) {
+      return '${clean.substring(0, 3)}-${clean.substring(3, 6)}';
+    }
+    return clean;
+  }
+
+  /// Tao duong dan phong an toan tu Ma ghep doi 6 ky tu
+  static String buildRoomPath(String pairingCode) {
+    final clean = pairingCode.toUpperCase().replaceAll(RegExp(r'[^A-Z0-9]'), '');
+    if (clean.length < 4) return '';
     var hash = 0x811c9dc5;
-    for (final byte in utf8.encode('$cleanRoom:$cleanSecret')) {
+    for (final byte in utf8.encode('lg_kids_guard_v1:$clean')) {
       hash ^= byte;
       hash = (hash * 0x01000193) & 0xffffffff;
     }
-    return '${cleanRoom}_${hash.toRadixString(16)}';
+    return 'r_${clean.toLowerCase()}_${hash.toRadixString(16)}';
   }
 
   static Future<bool> pushHubState({
-    required String dbUrl,
     required String roomPath,
     required Map<String, dynamic> state,
   }) async {
-    final base = normalizeDbUrl(dbUrl);
-    if (base.isEmpty || roomPath.isEmpty) return false;
-    final uri = Uri.parse('$base/lg_kids_guard/$roomPath/state.json');
+    if (roomPath.isEmpty) return false;
+    final uri =
+        Uri.parse('$defaultFirebaseDbUrl/lg_kids_guard/$roomPath/state.json');
     return _putJson(uri, {
       ...state,
       'updatedAtMs': DateTime.now().millisecondsSinceEpoch,
@@ -50,24 +56,22 @@ class CloudRelayService {
   }
 
   static Future<Map<String, dynamic>?> fetchHubState({
-    required String dbUrl,
     required String roomPath,
   }) async {
-    final base = normalizeDbUrl(dbUrl);
-    if (base.isEmpty || roomPath.isEmpty) return null;
-    final uri = Uri.parse('$base/lg_kids_guard/$roomPath/state.json');
+    if (roomPath.isEmpty) return null;
+    final uri =
+        Uri.parse('$defaultFirebaseDbUrl/lg_kids_guard/$roomPath/state.json');
     return _getJson(uri);
   }
 
   static Future<bool> sendRemoteCommand({
-    required String dbUrl,
     required String roomPath,
     required String action,
     Map<String, dynamic>? payload,
   }) async {
-    final base = normalizeDbUrl(dbUrl);
-    if (base.isEmpty || roomPath.isEmpty) return false;
-    final uri = Uri.parse('$base/lg_kids_guard/$roomPath/command.json');
+    if (roomPath.isEmpty) return false;
+    final uri =
+        Uri.parse('$defaultFirebaseDbUrl/lg_kids_guard/$roomPath/command.json');
     final cmdId = DateTime.now().microsecondsSinceEpoch.toString();
     return _putJson(uri, {
       'cmdId': cmdId,
@@ -78,22 +82,20 @@ class CloudRelayService {
   }
 
   static Future<Map<String, dynamic>?> fetchRemoteCommand({
-    required String dbUrl,
     required String roomPath,
   }) async {
-    final base = normalizeDbUrl(dbUrl);
-    if (base.isEmpty || roomPath.isEmpty) return null;
-    final uri = Uri.parse('$base/lg_kids_guard/$roomPath/command.json');
+    if (roomPath.isEmpty) return null;
+    final uri =
+        Uri.parse('$defaultFirebaseDbUrl/lg_kids_guard/$roomPath/command.json');
     return _getJson(uri);
   }
 
   static Future<void> clearRemoteCommand({
-    required String dbUrl,
     required String roomPath,
   }) async {
-    final base = normalizeDbUrl(dbUrl);
-    if (base.isEmpty || roomPath.isEmpty) return;
-    final uri = Uri.parse('$base/lg_kids_guard/$roomPath/command.json');
+    if (roomPath.isEmpty) return;
+    final uri =
+        Uri.parse('$defaultFirebaseDbUrl/lg_kids_guard/$roomPath/command.json');
     final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
       final req = await client.deleteUrl(uri);

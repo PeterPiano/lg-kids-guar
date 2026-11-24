@@ -53,10 +53,8 @@ void onGuardServiceStart(ServiceInstance service) async {
 
   // appMode: 'local' (chi Wi-Fi), 'hub' (Tram tai nha), 'remote' (Dieu khien tu xa 4G/5G)
   String appMode = prefs.getString('app_mode') ?? 'local';
-  String firebaseUrl = prefs.getString('firebase_url') ?? '';
-  String roomCode = prefs.getString('room_code') ?? '';
-  String roomSecret = prefs.getString('room_secret') ?? '';
-  String cloudSyncStatus = 'Chưa bật đồng bộ từ xa';
+  String pairingCode = prefs.getString('pairing_code') ?? '';
+  String cloudSyncStatus = 'Đang dùng chế độ Wi-Fi tại nhà';
   String lastHandledCmdId = '';
   bool isCloudSyncing = false;
   DateTime lastCloudPushTime = DateTime.fromMillisecondsSinceEpoch(0);
@@ -132,9 +130,7 @@ void onGuardServiceStart(ServiceInstance service) async {
 
   Future<void> persistState() async {
     await prefs.setString('app_mode', appMode);
-    await prefs.setString('firebase_url', firebaseUrl);
-    await prefs.setString('room_code', roomCode);
-    await prefs.setString('room_secret', roomSecret);
+    await prefs.setString('pairing_code', pairingCode);
     await prefs.setString('tv_ip', tvIp);
     await prefs.setInt('tv_port', tvPort);
     await prefs.setBool('tv_wss', useSecureWss);
@@ -153,9 +149,7 @@ void onGuardServiceStart(ServiceInstance service) async {
   Map<String, dynamic> buildStateSnapshot() {
     return {
       'appMode': appMode,
-      'firebaseUrl': firebaseUrl,
-      'roomCode': roomCode,
-      'roomSecret': roomSecret,
+      'pairingCode': pairingCode,
       'cloudSyncStatus': cloudSyncStatus,
       'tvIp': tvIp,
       'tvPort': tvPort,
@@ -182,7 +176,7 @@ void onGuardServiceStart(ServiceInstance service) async {
       if (appMode == 'remote') {
         service.setForegroundNotificationInfo(
           title: 'LG Kids Guard • Điều khiển từ xa',
-          content: 'Chế độ Remote (4G/5G) đang sẵn sàng',
+          content: 'Mã ghép đôi: $pairingCode',
         );
         return;
       }
@@ -213,14 +207,13 @@ void onGuardServiceStart(ServiceInstance service) async {
 
   Future<void> pushCloudStateIfHub({bool force = false}) async {
     if (appMode != 'hub') return;
-    final roomPath = CloudRelayService.buildRoomPath(roomCode, roomSecret);
-    if (firebaseUrl.trim().isEmpty || roomPath.isEmpty) return;
+    final roomPath = CloudRelayService.buildRoomPath(pairingCode);
+    if (roomPath.isEmpty) return;
     final now = DateTime.now();
     if (!force && now.difference(lastCloudPushTime).inSeconds < 3) return;
     lastCloudPushTime = now;
 
     final ok = await CloudRelayService.pushHubState(
-      dbUrl: firebaseUrl,
       roomPath: roomPath,
       state: {
         'tvIp': tvIp,
@@ -238,8 +231,8 @@ void onGuardServiceStart(ServiceInstance service) async {
       },
     );
     cloudSyncStatus = ok
-        ? 'Trạm tại nhà đang đồng bộ Cloud (Phòng: $roomCode)'
-        : 'Lỗi đồng bộ Cloud — kiểm tra lại Link Firebase';
+        ? 'Trạm tại nhà đang online • Mã ghép đôi: $pairingCode'
+        : 'Đang mất kết nối Internet — sẽ tự đồng bộ lại';
     emitState();
   }
 
@@ -510,16 +503,15 @@ void onGuardServiceStart(ServiceInstance service) async {
     }
   });
 
-  // Cloud Hub poll loop every 2.5 seconds: receive remote commands & heartbeat state
+  // Cloud Hub poll loop every 2.5 seconds
   Timer.periodic(const Duration(milliseconds: 2500), (_) async {
     if (appMode != 'hub' || isCloudSyncing) return;
-    final roomPath = CloudRelayService.buildRoomPath(roomCode, roomSecret);
-    if (firebaseUrl.trim().isEmpty || roomPath.isEmpty) return;
+    final roomPath = CloudRelayService.buildRoomPath(pairingCode);
+    if (roomPath.isEmpty) return;
 
     isCloudSyncing = true;
     try {
       final cmd = await CloudRelayService.fetchRemoteCommand(
-        dbUrl: firebaseUrl,
         roomPath: roomPath,
       );
       if (cmd != null) {
@@ -531,10 +523,7 @@ void onGuardServiceStart(ServiceInstance service) async {
           lastHandledCmdId = cmdId;
           logs.insert(0, '[CLOUD] Nhận lệnh từ xa: $action');
           if (logs.length > 60) logs.removeLast();
-          await CloudRelayService.clearRemoteCommand(
-            dbUrl: firebaseUrl,
-            roomPath: roomPath,
-          );
+          await CloudRelayService.clearRemoteCommand(roomPath: roomPath);
           await applyCommand(action, payload);
         }
       }
@@ -570,17 +559,20 @@ void onGuardServiceStart(ServiceInstance service) async {
   service.on('setCloudConfig').listen((data) async {
     if (data == null) return;
     appMode = data['appMode'] as String? ?? appMode;
-    firebaseUrl = (data['firebaseUrl'] as String? ?? firebaseUrl).trim();
-    roomCode = (data['roomCode'] as String? ?? roomCode).trim();
-    roomSecret = (data['roomSecret'] as String? ?? roomSecret).trim();
+    pairingCode = CloudRelayService.formatPairingCode(
+      data['pairingCode'] as String? ?? pairingCode,
+    );
 
     if (appMode == 'remote') {
       await tvService.disconnect();
-      cloudSyncStatus = 'Đang ở chế độ Điều khiển từ xa (4G/5G)';
+      cloudSyncStatus = 'Đang ở chế độ Điều khiển từ xa • Mã: $pairingCode';
     } else if (appMode == 'hub') {
+      if (pairingCode.isEmpty) {
+        pairingCode = CloudRelayService.generatePairingCode();
+      }
       cloudSyncStatus = 'Đang kích hoạt Trạm tại nhà...';
     } else {
-      cloudSyncStatus = 'Chế độ Wi-Fi nội bộ (không dùng Cloud)';
+      cloudSyncStatus = 'Đang dùng chế độ Wi-Fi tại nhà';
     }
 
     await persistState();
