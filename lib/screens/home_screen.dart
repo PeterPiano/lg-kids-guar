@@ -14,20 +14,39 @@ class _HomeScreenState extends State<HomeScreen> {
   late TextEditingController _ipCtrl;
   late TextEditingController _customMinCtrl;
   late TextEditingController _customMsgCtrl;
+  late TextEditingController _reminderMinCtrl;
+  late TextEditingController _reminderMsgCtrl;
+  late TextEditingController _firebaseUrlCtrl;
+  late TextEditingController _roomCodeCtrl;
+  late TextEditingController _roomSecretCtrl;
+
   final FocusNode _ipFocus = FocusNode();
   final FocusNode _msgFocus = FocusNode();
+  final FocusNode _reminderMinFocus = FocusNode();
+  final FocusNode _reminderMsgFocus = FocusNode();
+  final FocusNode _firebaseFocus = FocusNode();
+  final FocusNode _roomFocus = FocusNode();
+  final FocusNode _secretFocus = FocusNode();
+
   String _lastSyncedIp = '';
   bool _syncedInitialSettings = false;
+  String _selectedCloudMode = 'local';
 
   @override
   void initState() {
     super.initState();
-    _ipCtrl = TextEditingController(text: widget.controller.tvIp);
-    _customMinCtrl =
-        TextEditingController(text: widget.controller.limitMinutes.toString());
-    _customMsgCtrl =
-        TextEditingController(text: widget.controller.customLockMessage);
-    _lastSyncedIp = widget.controller.tvIp;
+    final c = widget.controller;
+    _ipCtrl = TextEditingController(text: c.tvIp);
+    _customMinCtrl = TextEditingController(text: c.limitMinutes.toString());
+    _customMsgCtrl = TextEditingController(text: c.customLockMessage);
+    _reminderMinCtrl =
+        TextEditingController(text: c.periodicReminderMinutes.toString());
+    _reminderMsgCtrl = TextEditingController(text: c.periodicReminderMessage);
+    _firebaseUrlCtrl = TextEditingController(text: c.firebaseUrl);
+    _roomCodeCtrl = TextEditingController(text: c.roomCode);
+    _roomSecretCtrl = TextEditingController(text: c.roomSecret);
+    _selectedCloudMode = c.appMode;
+    _lastSyncedIp = c.tvIp;
   }
 
   @override
@@ -35,8 +54,18 @@ class _HomeScreenState extends State<HomeScreen> {
     _ipCtrl.dispose();
     _customMinCtrl.dispose();
     _customMsgCtrl.dispose();
+    _reminderMinCtrl.dispose();
+    _reminderMsgCtrl.dispose();
+    _firebaseUrlCtrl.dispose();
+    _roomCodeCtrl.dispose();
+    _roomSecretCtrl.dispose();
     _ipFocus.dispose();
     _msgFocus.dispose();
+    _reminderMinFocus.dispose();
+    _reminderMsgFocus.dispose();
+    _firebaseFocus.dispose();
+    _roomFocus.dispose();
+    _secretFocus.dispose();
     super.dispose();
   }
 
@@ -105,15 +134,28 @@ class _HomeScreenState extends State<HomeScreen> {
         final c = widget.controller;
         if (c.isInitialized && !_syncedInitialSettings) {
           _syncedInitialSettings = true;
+          _selectedCloudMode = c.appMode;
           _customMinCtrl.text = c.limitMinutes.toString();
-          if (!_msgFocus.hasFocus) {
-            _customMsgCtrl.text = c.customLockMessage;
+          if (!_msgFocus.hasFocus) _customMsgCtrl.text = c.customLockMessage;
+          if (!_reminderMinFocus.hasFocus) {
+            _reminderMinCtrl.text = c.periodicReminderMinutes.toString();
           }
+          if (!_reminderMsgFocus.hasFocus) {
+            _reminderMsgCtrl.text = c.periodicReminderMessage;
+          }
+          if (!_firebaseFocus.hasFocus) _firebaseUrlCtrl.text = c.firebaseUrl;
+          if (!_roomFocus.hasFocus) _roomCodeCtrl.text = c.roomCode;
+          if (!_secretFocus.hasFocus) _roomSecretCtrl.text = c.roomSecret;
         }
         if (c.isInitialized && !_ipFocus.hasFocus && c.tvIp != _lastSyncedIp) {
           _lastSyncedIp = c.tvIp;
           _ipCtrl.text = c.tvIp;
         }
+
+        final statusLabel = c.isRemoteMode
+            ? (c.isConnected ? 'Từ xa • Online' : 'Từ xa • Chờ trạm')
+            : (c.isConnected ? 'Đã kết nối' : 'Chưa kết nối');
+
         return Scaffold(
           appBar: AppBar(
             title: const Text('LG Kids Guard'),
@@ -123,11 +165,13 @@ class _HomeScreenState extends State<HomeScreen> {
                 padding: const EdgeInsets.only(right: 12),
                 child: Chip(
                   avatar: Icon(
-                    c.isConnected ? Icons.tv : Icons.tv_off,
+                    c.isRemoteMode
+                        ? (c.isConnected ? Icons.cloud_done : Icons.cloud_off)
+                        : (c.isConnected ? Icons.tv : Icons.tv_off),
                     size: 16,
                     color: c.isConnected ? Colors.green : Colors.grey,
                   ),
-                  label: Text(c.isConnected ? 'Đã kết nối' : 'Chưa kết nối'),
+                  label: Text(statusLabel),
                 ),
               ),
             ],
@@ -165,138 +209,195 @@ class _HomeScreenState extends State<HomeScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        Card(
-          child: Padding(
-            padding: const EdgeInsets.all(16),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Expanded(
-                      child: Text('Kết nối Tivi LG webOS',
-                          style: Theme.of(context).textTheme.titleMedium),
-                    ),
-                    FilledButton.tonalIcon(
-                      onPressed: c.isScanning ? null : () => c.scanForTvs(),
-                      icon: c.isScanning
-                          ? const SizedBox(
-                              width: 14,
-                              height: 14,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.wifi_find, size: 18),
-                      label: Text(c.isScanning ? 'Đang quét...' : 'Quét Tivi LG'),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 6),
-                Text(c.connectionStatus,
-                    style: Theme.of(context).textTheme.bodySmall),
-                if (c.scanMessage.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  Text(
-                    c.scanMessage,
-                    style: TextStyle(
-                      fontSize: 12,
-                      color: c.discoveredTvs.isNotEmpty
-                          ? Colors.green.shade700
-                          : Colors.orange.shade800,
-                      fontWeight: FontWeight.w500,
-                    ),
-                  ),
-                ],
-                if (c.discoveredTvs.isNotEmpty) ...[
-                  const SizedBox(height: 8),
-                  for (final tv in c.discoveredTvs)
-                    Container(
-                      margin: const EdgeInsets.only(bottom: 6),
-                      decoration: BoxDecoration(
-                        color: Colors.green.shade50,
-                        borderRadius: BorderRadius.circular(12),
-                        border: Border.all(color: Colors.green.shade200),
-                      ),
-                      child: ListTile(
-                        dense: true,
-                        leading: const Icon(Icons.tv, color: Colors.green),
-                        title: Text(tv.label,
-                            style: const TextStyle(
-                                fontSize: 13, fontWeight: FontWeight.w600)),
-                        trailing: const Text('Chọn',
-                            style: TextStyle(
-                                color: Color(0xFFA50034),
-                                fontWeight: FontWeight.bold)),
-                        onTap: () async {
-                          _ipCtrl.text = tv.ip;
-                          _lastSyncedIp = tv.ip;
-                          setState(() => c.useSecureWss = tv.useSecureWss);
-                          try {
-                            await c.connectToTv(
-                              ip: tv.ip,
-                              port: tv.port,
-                              secureWss: tv.useSecureWss,
-                            );
-                          } catch (_) {}
-                        },
-                      ),
-                    ),
-                ],
-                const SizedBox(height: 12),
-                Row(
-                  children: [
-                    Expanded(
-                      child: TextField(
-                        controller: _ipCtrl,
-                        focusNode: _ipFocus,
-                        decoration: const InputDecoration(
-                          labelText: 'Địa chỉ IP Tivi LG',
-                          hintText: 'Ví dụ: 192.168.1.100',
-                          border: OutlineInputBorder(),
-                          isDense: true,
+        if (c.isRemoteMode)
+          Card(
+            color: c.isConnected ? Colors.blue.shade50 : Colors.orange.shade50,
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      const Icon(Icons.cloud_sync, color: Color(0xFFA50034)),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: Text(
+                          'Chế độ Điều khiển từ xa (4G/5G)',
+                          style: Theme.of(context).textTheme.titleMedium,
                         ),
                       ),
-                    ),
-                    const SizedBox(width: 8),
-                    FilledButton(
-                      onPressed: () async {
-                        if (c.isConnected) {
-                          await c.disconnectTv();
-                        } else {
-                          try {
-                            await c.connectToTv(
-                              ip: _ipCtrl.text,
-                              port: c.useSecureWss ? 3001 : 3000,
-                              secureWss: c.useSecureWss,
-                            );
-                          } catch (_) {}
-                        }
-                      },
-                      child: Text(c.isConnected ? 'Ngắt' : 'Kết nối'),
+                      IconButton(
+                        tooltip: 'Làm mới',
+                        onPressed: () => c.refreshRemoteStateNow(),
+                        icon: const Icon(Icons.refresh),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 4),
+                  Text(c.cloudSyncStatus,
+                      style: const TextStyle(
+                          fontSize: 13, fontWeight: FontWeight.w600)),
+                  const SizedBox(height: 2),
+                  Text(c.connectionStatus,
+                      style: Theme.of(context).textTheme.bodySmall),
+                ],
+              ),
+            ),
+          )
+        else
+          Card(
+            child: Padding(
+              padding: const EdgeInsets.all(16),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          c.isHubMode
+                              ? 'Trạm tại nhà (Wi-Fi + Cloud)'
+                              : 'Kết nối Tivi LG webOS',
+                          style: Theme.of(context).textTheme.titleMedium,
+                        ),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: c.isScanning ? null : () => c.scanForTvs(),
+                        icon: c.isScanning
+                            ? const SizedBox(
+                                width: 14,
+                                height: 14,
+                                child:
+                                    CircularProgressIndicator(strokeWidth: 2),
+                              )
+                            : const Icon(Icons.wifi_find, size: 18),
+                        label:
+                            Text(c.isScanning ? 'Đang quét...' : 'Quét Tivi LG'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 6),
+                  Text(c.connectionStatus,
+                      style: Theme.of(context).textTheme.bodySmall),
+                  if (c.isHubMode) ...[
+                    const SizedBox(height: 4),
+                    Text(
+                      c.cloudSyncStatus,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Colors.blue.shade800,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                   ],
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Dùng cổng bảo mật WSS 3001 (Tivi LG 2023+)'),
-                  value: c.useSecureWss,
-                  onChanged: (v) => setState(() => c.useSecureWss = v),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Tự động kết nối lại khi mở app / bật Tivi'),
-                  value: c.autoReconnect,
-                  onChanged: (v) => c.setAutoReconnect(v),
-                ),
-                SwitchListTile(
-                  contentPadding: EdgeInsets.zero,
-                  title: const Text('Tự reset về 00:00 khi mất kết nối / tắt Tivi'),
-                  value: c.resetTimerOnDisconnect,
-                  onChanged: (v) => c.setResetTimerOnDisconnect(v),
-                ),
-              ],
+                  if (c.scanMessage.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    Text(
+                      c.scanMessage,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: c.discoveredTvs.isNotEmpty
+                            ? Colors.green.shade700
+                            : Colors.orange.shade800,
+                        fontWeight: FontWeight.w500,
+                      ),
+                    ),
+                  ],
+                  if (c.discoveredTvs.isNotEmpty) ...[
+                    const SizedBox(height: 8),
+                    for (final tv in c.discoveredTvs)
+                      Container(
+                        margin: const EdgeInsets.only(bottom: 6),
+                        decoration: BoxDecoration(
+                          color: Colors.green.shade50,
+                          borderRadius: BorderRadius.circular(12),
+                          border: Border.all(color: Colors.green.shade200),
+                        ),
+                        child: ListTile(
+                          dense: true,
+                          leading: const Icon(Icons.tv, color: Colors.green),
+                          title: Text(tv.label,
+                              style: const TextStyle(
+                                  fontSize: 13, fontWeight: FontWeight.w600)),
+                          trailing: const Text('Chọn',
+                              style: TextStyle(
+                                  color: Color(0xFFA50034),
+                                  fontWeight: FontWeight.bold)),
+                          onTap: () async {
+                            _ipCtrl.text = tv.ip;
+                            _lastSyncedIp = tv.ip;
+                            setState(() => c.useSecureWss = tv.useSecureWss);
+                            try {
+                              await c.connectToTv(
+                                ip: tv.ip,
+                                port: tv.port,
+                                secureWss: tv.useSecureWss,
+                              );
+                            } catch (_) {}
+                          },
+                        ),
+                      ),
+                  ],
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _ipCtrl,
+                          focusNode: _ipFocus,
+                          decoration: const InputDecoration(
+                            labelText: 'Địa chỉ IP Tivi LG',
+                            hintText: 'Ví dụ: 192.168.1.100',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton(
+                        onPressed: () async {
+                          if (c.isConnected) {
+                            await c.disconnectTv();
+                          } else {
+                            try {
+                              await c.connectToTv(
+                                ip: _ipCtrl.text,
+                                port: c.useSecureWss ? 3001 : 3000,
+                                secureWss: c.useSecureWss,
+                              );
+                            } catch (_) {}
+                          }
+                        },
+                        child: Text(c.isConnected ? 'Ngắt' : 'Kết nối'),
+                      ),
+                    ],
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                        'Dùng cổng bảo mật WSS 3001 (Tivi LG 2023+)'),
+                    value: c.useSecureWss,
+                    onChanged: (v) => setState(() => c.useSecureWss = v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title:
+                        const Text('Tự động kết nối lại khi mở app / bật Tivi'),
+                    value: c.autoReconnect,
+                    onChanged: (v) => c.setAutoReconnect(v),
+                  ),
+                  SwitchListTile(
+                    contentPadding: EdgeInsets.zero,
+                    title: const Text(
+                        'Tự reset về 00:00 khi mất kết nối / tắt Tivi'),
+                    value: c.resetTimerOnDisconnect,
+                    onChanged: (v) => c.setResetTimerOnDisconnect(v),
+                  ),
+                ],
+              ),
             ),
           ),
-        ),
         const SizedBox(height: 16),
         Card(
           color: c.isLocked ? Colors.red.shade50 : null,
@@ -440,7 +541,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     else
                       OutlinedButton.icon(
                         onPressed: () async {
-                          if (!c.isConnected) {
+                          if (!c.isConnected && !c.isRemoteMode) {
                             await c.resetTimerToZero();
                             if (!mounted) return;
                             ScaffoldMessenger.of(context).showSnackBar(
@@ -501,17 +602,138 @@ class _HomeScreenState extends State<HomeScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
+        // CARD 1: REMOTE CLOUD CONTROL (4G/5G)
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Tùy chỉnh câu thông báo trên Tivi',
+                const Row(
+                  children: [
+                    Icon(Icons.cloud_outlined, color: Color(0xFFA50034)),
+                    SizedBox(width: 8),
+                    Expanded(
+                      child: Text(
+                        'Điều khiển từ xa qua Internet (4G/5G)',
+                        style: TextStyle(fontWeight: FontWeight.bold),
+                      ),
+                    ),
+                  ],
+                ),
+                const SizedBox(height: 6),
+                Text(
+                  'Đặt 1 máy ở nhà ở chế độ "Trạm tại nhà" (kết nối Tivi LG) và máy bạn mang đi làm ở chế độ "Từ xa (4G/5G)" dùng chung Mã phòng.',
+                  style: Theme.of(context).textTheme.bodySmall,
+                ),
+                const SizedBox(height: 12),
+                Wrap(
+                  spacing: 8,
+                  runSpacing: 8,
+                  children: [
+                    ChoiceChip(
+                      label: const Text('Chỉ Wi-Fi nhà'),
+                      selected: _selectedCloudMode == 'local',
+                      onSelected: (_) =>
+                          setState(() => _selectedCloudMode = 'local'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Trạm tại nhà'),
+                      selected: _selectedCloudMode == 'hub',
+                      onSelected: (_) =>
+                          setState(() => _selectedCloudMode = 'hub'),
+                    ),
+                    ChoiceChip(
+                      label: const Text('Từ xa (4G/5G)'),
+                      selected: _selectedCloudMode == 'remote',
+                      onSelected: (_) =>
+                          setState(() => _selectedCloudMode = 'remote'),
+                    ),
+                  ],
+                ),
+                if (_selectedCloudMode != 'local') ...[
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _firebaseUrlCtrl,
+                    focusNode: _firebaseFocus,
+                    decoration: const InputDecoration(
+                      labelText: 'Link Firebase Realtime Database',
+                      hintText: 'https://ten-du-an.firebaseio.com',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _roomCodeCtrl,
+                          focusNode: _roomFocus,
+                          decoration: const InputDecoration(
+                            labelText: 'Mã phòng gia đình',
+                            hintText: 'VD: nha_hung',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      Expanded(
+                        child: TextField(
+                          controller: _roomSecretCtrl,
+                          focusNode: _secretFocus,
+                          obscureText: true,
+                          decoration: const InputDecoration(
+                            labelText: 'Mã bí mật chung',
+                            hintText: 'VD: 8899',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                    ],
+                  ),
+                ],
+                const SizedBox(height: 12),
+                FilledButton.icon(
+                  onPressed: () async {
+                    final ok = await c.saveCloudConfig(
+                      mode: _selectedCloudMode,
+                      url: _firebaseUrlCtrl.text,
+                      room: _roomCodeCtrl.text,
+                      secret: _roomSecretCtrl.text,
+                    );
+                    if (!mounted) return;
+                    ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(
+                        content: Text(ok
+                            ? 'Đã áp dụng chế độ thành công!'
+                            : 'Vui lòng nhập đầy đủ Link Firebase và Mã phòng gia đình.'),
+                      ),
+                    );
+                  },
+                  icon: const Icon(Icons.save, size: 18),
+                  label: const Text('Lưu chế độ điều khiển'),
+                ),
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // CARD 2: END-OF-TIME MESSAGE
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text('Tùy chỉnh câu thông báo khi hết giờ',
                     style: TextStyle(fontWeight: FontWeight.bold)),
                 const SizedBox(height: 6),
                 Text(
-                  'Câu này sẽ hiển thị trên màn hình Tivi LG khi hết giờ hoặc khi bấm Khóa ngay.',
+                  'Câu này hiển thị giữa màn hình Tivi LG khi hết giờ hoặc khi bấm Khóa ngay.',
                   style: Theme.of(context).textTheme.bodySmall,
                 ),
                 const SizedBox(height: 12),
@@ -521,7 +743,7 @@ class _HomeScreenState extends State<HomeScreen> {
                   maxLines: 3,
                   maxLength: 160,
                   decoration: const InputDecoration(
-                    labelText: 'Nội dung thông báo trên Tivi',
+                    labelText: 'Nội dung thông báo kết thúc',
                     hintText: KidsGuardController.defaultLockMessage,
                     border: OutlineInputBorder(),
                   ),
@@ -539,7 +761,7 @@ class _HomeScreenState extends State<HomeScreen> {
                         ScaffoldMessenger.of(context).showSnackBar(
                           SnackBar(
                             content: Text(ok
-                                ? 'Đã lưu câu thông báo mới!'
+                                ? 'Đã lưu câu thông báo kết thúc!'
                                 : 'Nội dung thông báo không được để trống.'),
                           ),
                         );
@@ -583,6 +805,157 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         const SizedBox(height: 16),
+
+        // CARD 3: PERIODIC REMINDER
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Tự động nhắc định kỳ khi đang xem',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: Text(
+                    c.periodicReminderEnabled
+                        ? 'Hiện thông báo nhẹ trên Tivi sau mỗi ${c.periodicReminderMinutes} phút xem.'
+                        : 'Đang tắt nhắc nhở định kỳ.',
+                  ),
+                  value: c.periodicReminderEnabled,
+                  onChanged: (v) => c.setPeriodicReminderEnabled(v),
+                ),
+                if (c.periodicReminderEnabled) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final mins in [10, 15, 20, 30])
+                        ChoiceChip(
+                          label: Text('$mins phút'),
+                          selected: c.periodicReminderMinutes == mins,
+                          onSelected: (_) async {
+                            _reminderMinCtrl.text = mins.toString();
+                            await c.updatePeriodicReminder(
+                              minutes: mins,
+                              message: _reminderMsgCtrl.text.trim().isNotEmpty
+                                  ? _reminderMsgCtrl.text
+                                  : c.periodicReminderMessage,
+                            );
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _reminderMinCtrl,
+                    focusNode: _reminderMinFocus,
+                    keyboardType: TextInputType.number,
+                    decoration: const InputDecoration(
+                      labelText: 'Chu kỳ nhắc tùy chỉnh (phút)',
+                      hintText: 'Mặc định: 15 (từ 1 đến 180 phút)',
+                      border: OutlineInputBorder(),
+                      isDense: true,
+                    ),
+                  ),
+                  const SizedBox(height: 12),
+                  TextField(
+                    controller: _reminderMsgCtrl,
+                    focusNode: _reminderMsgFocus,
+                    maxLines: 3,
+                    maxLength: 160,
+                    decoration: const InputDecoration(
+                      labelText: 'Nội dung câu nhắc định kỳ (khác câu kết thúc)',
+                      hintText:
+                          KidsGuardController.defaultPeriodicReminderMessage,
+                      border: OutlineInputBorder(),
+                    ),
+                  ),
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      FilledButton(
+                        onPressed: () async {
+                          final mins =
+                              int.tryParse(_reminderMinCtrl.text.trim());
+                          if (mins == null || mins < 1 || mins > 180) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                    'Chu kỳ nhắc cần từ 1 đến 180 phút.'),
+                              ),
+                            );
+                            return;
+                          }
+                          final ok = await c.updatePeriodicReminder(
+                            minutes: mins,
+                            message: _reminderMsgCtrl.text,
+                          );
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(ok
+                                  ? 'Đã lưu nhắc định kỳ mỗi $mins phút!'
+                                  : 'Nội dung câu nhắc không được để trống.'),
+                            ),
+                          );
+                        },
+                        child: const Text('Lưu nhắc định kỳ'),
+                      ),
+                      OutlinedButton(
+                        onPressed: () async {
+                          final mins =
+                              int.tryParse(_reminderMinCtrl.text.trim()) ??
+                                  c.periodicReminderMinutes;
+                          await c.updatePeriodicReminder(
+                            minutes: mins.clamp(1, 180),
+                            message: _reminderMsgCtrl.text,
+                          );
+                          if (!c.isConnected) {
+                            if (!mounted) return;
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                    'Hãy kết nối Tivi LG trước khi gửi thử.'),
+                              ),
+                            );
+                            return;
+                          }
+                          c.testPeriodicReminderOnTv();
+                        },
+                        child: const Text('Gửi thử lên Tivi'),
+                      ),
+                      TextButton(
+                        onPressed: () async {
+                          await c.resetPeriodicReminder();
+                          _reminderMinCtrl.text =
+                              c.periodicReminderMinutes.toString();
+                          _reminderMsgCtrl.text = c.periodicReminderMessage;
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            const SnackBar(
+                              content: Text(
+                                  'Đã khôi phục nhắc định kỳ mặc định (15 phút).'),
+                            ),
+                          );
+                        },
+                        child: const Text('Mặc định'),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // CARD 4: CHANGE PIN
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -634,7 +1007,7 @@ class _HomeScreenState extends State<HomeScreen> {
           ),
         ),
         const SizedBox(height: 16),
-        const Text('Nhật ký lệnh SSAP',
+        const Text('Nhật ký lệnh SSAP / Cloud',
             style: TextStyle(fontWeight: FontWeight.bold)),
         const SizedBox(height: 8),
         Container(

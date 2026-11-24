@@ -5,11 +5,14 @@ import 'package:flutter/widgets.dart';
 import 'package:flutter_background_service/flutter_background_service.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'cloud_relay_service.dart';
 import 'lg_tv_scanner.dart';
 import 'lg_webos_service.dart';
 
 const String kDefaultLockMessage =
     'Bạn đã xem hết giờ, vui lòng tắt tivi nghỉ ngơi.';
+const String kDefaultPeriodicReminderMessage =
+    'Bé đã xem được một lúc rồi, nhớ chớp mắt và ngồi cách xa tivi nhé!';
 
 Future<void> initializeGuardBackgroundService() async {
   final service = FlutterBackgroundService();
@@ -48,6 +51,16 @@ void onGuardServiceStart(ServiceInstance service) async {
   final tvService = LgWebOsService();
   final prefs = await SharedPreferences.getInstance();
 
+  // appMode: 'local' (chi Wi-Fi), 'hub' (Tram tai nha), 'remote' (Dieu khien tu xa 4G/5G)
+  String appMode = prefs.getString('app_mode') ?? 'local';
+  String firebaseUrl = prefs.getString('firebase_url') ?? '';
+  String roomCode = prefs.getString('room_code') ?? '';
+  String roomSecret = prefs.getString('room_secret') ?? '';
+  String cloudSyncStatus = 'Chưa bật đồng bộ từ xa';
+  String lastHandledCmdId = '';
+  bool isCloudSyncing = false;
+  DateTime lastCloudPushTime = DateTime.fromMillisecondsSinceEpoch(0);
+
   String tvIp = prefs.getString('tv_ip') ?? '';
   int tvPort = prefs.getInt('tv_port') ?? 3001;
   bool useSecureWss = prefs.getBool('tv_wss') ?? true;
@@ -65,6 +78,16 @@ void onGuardServiceStart(ServiceInstance service) async {
       (prefs.getString('custom_lock_message')?.trim() ?? '').isNotEmpty
           ? prefs.getString('custom_lock_message')!.trim()
           : kDefaultLockMessage;
+
+  bool periodicReminderEnabled =
+      prefs.getBool('periodic_reminder_enabled') ?? true;
+  int periodicReminderMinutes =
+      prefs.getInt('periodic_reminder_minutes') ?? 15;
+  String periodicReminderMessage =
+      (prefs.getString('periodic_reminder_message')?.trim() ?? '').isNotEmpty
+          ? prefs.getString('periodic_reminder_message')!.trim()
+          : kDefaultPeriodicReminderMessage;
+  int watchedSinceLastReminder = 0;
 
   List<String> guardedIds =
       prefs.getStringList('guarded_app_ids') ?? ['youtube.leanback.v4'];
@@ -108,6 +131,10 @@ void onGuardServiceStart(ServiceInstance service) async {
   }
 
   Future<void> persistState() async {
+    await prefs.setString('app_mode', appMode);
+    await prefs.setString('firebase_url', firebaseUrl);
+    await prefs.setString('room_code', roomCode);
+    await prefs.setString('room_secret', roomSecret);
     await prefs.setString('tv_ip', tvIp);
     await prefs.setInt('tv_port', tvPort);
     await prefs.setBool('tv_wss', useSecureWss);
@@ -117,32 +144,19 @@ void onGuardServiceStart(ServiceInstance service) async {
     await prefs.setInt('remaining_seconds', remainingSeconds);
     await prefs.setBool('is_locked', isLocked);
     await prefs.setString('custom_lock_message', customLockMessage);
+    await prefs.setBool('periodic_reminder_enabled', periodicReminderEnabled);
+    await prefs.setInt('periodic_reminder_minutes', periodicReminderMinutes);
+    await prefs.setString('periodic_reminder_message', periodicReminderMessage);
     await prefs.setStringList('guarded_app_ids', guardedIds);
   }
 
-  void updateNotification() {
-    if (service is AndroidServiceInstance) {
-      String title = 'LG Kids Guard';
-      String content;
-      if (isLocked) {
-        title = 'LG Kids Guard • ĐÃ KHÓA YOUTUBE';
-        content = tvService.isConnected
-            ? 'Đang giữ khóa trên Tivi ($tvIp)'
-            : 'Đã khóa • Đang chờ kết nối Tivi';
-      } else if (!tvService.isConnected) {
-        content = 'Chưa kết nối Tivi • Còn ${formatClock(remainingSeconds)}';
-      } else if (isAppGuarded(currentForegroundApp)) {
-        title = 'LG Kids Guard • Còn ${formatClock(remainingSeconds)}';
-        content = 'Đang đếm ngược khi bé xem YouTube ($tvIp)';
-      } else {
-        content = 'Đã kết nối Tivi ($tvIp) • Còn ${formatClock(remainingSeconds)}';
-      }
-      service.setForegroundNotificationInfo(title: title, content: content);
-    }
-  }
-
-  void emitState() {
-    service.invoke('state', {
+  Map<String, dynamic> buildStateSnapshot() {
+    return {
+      'appMode': appMode,
+      'firebaseUrl': firebaseUrl,
+      'roomCode': roomCode,
+      'roomSecret': roomSecret,
+      'cloudSyncStatus': cloudSyncStatus,
       'tvIp': tvIp,
       'tvPort': tvPort,
       'useSecureWss': useSecureWss,
@@ -155,9 +169,78 @@ void onGuardServiceStart(ServiceInstance service) async {
       'remainingSeconds': remainingSeconds,
       'isLocked': isLocked,
       'customLockMessage': customLockMessage,
+      'periodicReminderEnabled': periodicReminderEnabled,
+      'periodicReminderMinutes': periodicReminderMinutes,
+      'periodicReminderMessage': periodicReminderMessage,
       'guardedIds': guardedIds,
       'logs': logs.take(40).toList(),
-    });
+    };
+  }
+
+  void updateNotification() {
+    if (service is AndroidServiceInstance) {
+      if (appMode == 'remote') {
+        service.setForegroundNotificationInfo(
+          title: 'LG Kids Guard • Điều khiển từ xa',
+          content: 'Chế độ Remote (4G/5G) đang sẵn sàng',
+        );
+        return;
+      }
+      final hubTag = appMode == 'hub' ? ' [Trạm nhà]' : '';
+      String title = 'LG Kids Guard$hubTag';
+      String content;
+      if (isLocked) {
+        title = 'LG Kids Guard$hubTag • ĐÃ KHÓA YOUTUBE';
+        content = tvService.isConnected
+            ? 'Đang giữ khóa trên Tivi ($tvIp)'
+            : 'Đã khóa • Đang chờ kết nối Tivi';
+      } else if (!tvService.isConnected) {
+        content = 'Chưa kết nối Tivi • Còn ${formatClock(remainingSeconds)}';
+      } else if (isAppGuarded(currentForegroundApp)) {
+        title = 'LG Kids Guard$hubTag • Còn ${formatClock(remainingSeconds)}';
+        content = 'Đang đếm ngược khi bé xem YouTube ($tvIp)';
+      } else {
+        content =
+            'Đã kết nối Tivi ($tvIp) • Còn ${formatClock(remainingSeconds)}';
+      }
+      service.setForegroundNotificationInfo(title: title, content: content);
+    }
+  }
+
+  void emitState() {
+    service.invoke('state', buildStateSnapshot());
+  }
+
+  Future<void> pushCloudStateIfHub({bool force = false}) async {
+    if (appMode != 'hub') return;
+    final roomPath = CloudRelayService.buildRoomPath(roomCode, roomSecret);
+    if (firebaseUrl.trim().isEmpty || roomPath.isEmpty) return;
+    final now = DateTime.now();
+    if (!force && now.difference(lastCloudPushTime).inSeconds < 3) return;
+    lastCloudPushTime = now;
+
+    final ok = await CloudRelayService.pushHubState(
+      dbUrl: firebaseUrl,
+      roomPath: roomPath,
+      state: {
+        'tvIp': tvIp,
+        'isConnected': tvService.isConnected,
+        'connectionStatus': connectionStatus,
+        'currentForegroundApp': currentForegroundApp,
+        'limitMinutes': limitMinutes,
+        'remainingSeconds': remainingSeconds,
+        'isLocked': isLocked,
+        'customLockMessage': customLockMessage,
+        'periodicReminderEnabled': periodicReminderEnabled,
+        'periodicReminderMinutes': periodicReminderMinutes,
+        'periodicReminderMessage': periodicReminderMessage,
+        'guardedIds': guardedIds,
+      },
+    );
+    cloudSyncStatus = ok
+        ? 'Trạm tại nhà đang đồng bộ Cloud (Phòng: $roomCode)'
+        : 'Lỗi đồng bộ Cloud — kiểm tra lại Link Firebase';
+    emitState();
   }
 
   void enforceLockOnTv(String appId, {required bool isRetry}) {
@@ -187,16 +270,111 @@ void onGuardServiceStart(ServiceInstance service) async {
 
   Future<void> lockNow() async {
     isLocked = true;
+    watchedSinceLastReminder = 0;
     await persistState();
     if (tvService.isConnected) {
       enforceLockOnTv(currentForegroundApp, isRetry: false);
     }
     updateNotification();
     emitState();
+    await pushCloudStateIfHub(force: true);
+  }
+
+  Future<void> applyCommand(String action, Map<String, dynamic> data) async {
+    switch (action) {
+      case 'setLimit':
+        final mins = data['minutes'] as int?;
+        if (mins == null || mins < 1 || mins > 600) return;
+        limitMinutes = mins;
+        remainingSeconds = mins * 60;
+        isLocked = false;
+        watchedSinceLastReminder = 0;
+        sent5MinToast = false;
+        sent1MinToast = false;
+        await persistState();
+        tvService.closeActiveAlert();
+        break;
+      case 'lockNow':
+        await lockNow();
+        return;
+      case 'unlock':
+        final addMins = data['addMinutes'] as int? ?? 0;
+        isLocked = false;
+        watchedSinceLastReminder = 0;
+        if (addMins > 0) {
+          remainingSeconds = addMins * 60;
+          sent5MinToast = false;
+          sent1MinToast = false;
+        } else if (remainingSeconds <= 0) {
+          remainingSeconds = limitMinutes * 60;
+          sent5MinToast = false;
+          sent1MinToast = false;
+        }
+        await persistState();
+        tvService.closeActiveAlert();
+        tvService.showToast('Bố mẹ đã mở khóa YouTube.');
+        break;
+      case 'resetToZero':
+        remainingSeconds = 0;
+        isLocked = false;
+        watchedSinceLastReminder = 0;
+        sent5MinToast = false;
+        sent1MinToast = false;
+        await persistState();
+        tvService.closeActiveAlert();
+        break;
+      case 'setCustomMessage':
+        final msg = (data['message'] as String? ?? '').trim();
+        if (msg.isNotEmpty) {
+          customLockMessage = msg;
+          await persistState();
+        }
+        break;
+      case 'testMessage':
+        if (tvService.isConnected) {
+          tvService.showAlert(message: customLockMessage, buttonLabel: 'Đóng');
+        }
+        break;
+      case 'setPeriodicReminder':
+        if (data.containsKey('enabled')) {
+          periodicReminderEnabled =
+              data['enabled'] as bool? ?? periodicReminderEnabled;
+        }
+        if (data.containsKey('minutes')) {
+          final mins = data['minutes'] as int?;
+          if (mins != null && mins >= 1 && mins <= 180) {
+            periodicReminderMinutes = mins;
+          }
+        }
+        if (data.containsKey('message')) {
+          final msg = (data['message'] as String? ?? '').trim();
+          if (msg.isNotEmpty) {
+            periodicReminderMessage = msg;
+          }
+        }
+        watchedSinceLastReminder = 0;
+        await persistState();
+        break;
+      case 'testPeriodicReminder':
+        if (tvService.isConnected) {
+          tvService.showToast(periodicReminderMessage);
+        }
+        break;
+      case 'setGuardedIds':
+        final raw = data['ids'] as List<dynamic>?;
+        if (raw != null) {
+          guardedIds = raw.map((e) => e.toString()).toList();
+          await persistState();
+        }
+        break;
+    }
+    updateNotification();
+    emitState();
+    await pushCloudStateIfHub(force: true);
   }
 
   Future<void> autoConnectOrRediscover() async {
-    if (isConnecting || tvService.isConnected) return;
+    if (appMode == 'remote' || isConnecting || tvService.isConnected) return;
     isConnecting = true;
     try {
       if (tvIp.trim().isNotEmpty) {
@@ -236,6 +414,7 @@ void onGuardServiceStart(ServiceInstance service) async {
       isConnecting = false;
       updateNotification();
       emitState();
+      await pushCloudStateIfHub(force: true);
     }
   }
 
@@ -253,6 +432,7 @@ void onGuardServiceStart(ServiceInstance service) async {
     }
     updateNotification();
     emitState();
+    await pushCloudStateIfHub(force: true);
   });
 
   tvService.logStream.listen((entry) {
@@ -268,13 +448,33 @@ void onGuardServiceStart(ServiceInstance service) async {
     }
     updateNotification();
     emitState();
+    pushCloudStateIfHub(force: true);
   });
 
-  // 1-second background ticker: runs even when screen is off or app UI is closed
+  // 1-second background ticker
   Timer.periodic(const Duration(seconds: 1), (_) async {
+    if (appMode == 'remote') return;
+
     if (tvService.isConnected && !isLocked && isAppGuarded(currentForegroundApp)) {
       if (remainingSeconds > 0) {
         remainingSeconds--;
+        watchedSinceLastReminder++;
+
+        if (remainingSeconds == 0) {
+          await lockNow();
+          return;
+        }
+
+        if (periodicReminderEnabled &&
+            periodicReminderMinutes > 0 &&
+            watchedSinceLastReminder >= periodicReminderMinutes * 60) {
+          watchedSinceLastReminder = 0;
+          final reminderText = periodicReminderMessage.trim().isNotEmpty
+              ? periodicReminderMessage.trim()
+              : kDefaultPeriodicReminderMessage;
+          tvService.showToast(reminderText);
+        }
+
         if (remainingSeconds == 300 && !sent5MinToast) {
           sent5MinToast = true;
           tvService.showToast('Còn 5 phút nữa sẽ hết giờ xem YouTube nhé!');
@@ -283,43 +483,77 @@ void onGuardServiceStart(ServiceInstance service) async {
           sent1MinToast = true;
           tvService.showToast('Còn 1 phút nữa sẽ hết giờ xem YouTube!');
         }
-        if (remainingSeconds == 0) {
-          await lockNow();
-          return;
-        }
         if (remainingSeconds % 5 == 0) {
           await persistState();
         }
         updateNotification();
         emitState();
+        if (remainingSeconds % 3 == 0) {
+          await pushCloudStateIfHub();
+        }
       }
     } else if (!tvService.isConnected &&
         resetTimerOnDisconnect &&
         disconnectedSince != null &&
         DateTime.now().difference(disconnectedSince!).inSeconds >= 45 &&
         (remainingSeconds > 0 || isLocked)) {
-      // Chi tu reset khi Tivi tat han lien tuc > 45 giay (tranh reset nham khi tat man hinh dien thoai)
       remainingSeconds = 0;
       isLocked = false;
+      watchedSinceLastReminder = 0;
       sent5MinToast = false;
       sent1MinToast = false;
       currentForegroundApp = '';
       await persistState();
       updateNotification();
       emitState();
+      await pushCloudStateIfHub(force: true);
     }
   });
 
-  // Poll foreground app every 4s while locked to prevent child bypassing lock
+  // Cloud Hub poll loop every 2.5 seconds: receive remote commands & heartbeat state
+  Timer.periodic(const Duration(milliseconds: 2500), (_) async {
+    if (appMode != 'hub' || isCloudSyncing) return;
+    final roomPath = CloudRelayService.buildRoomPath(roomCode, roomSecret);
+    if (firebaseUrl.trim().isEmpty || roomPath.isEmpty) return;
+
+    isCloudSyncing = true;
+    try {
+      final cmd = await CloudRelayService.fetchRemoteCommand(
+        dbUrl: firebaseUrl,
+        roomPath: roomPath,
+      );
+      if (cmd != null) {
+        final cmdId = cmd['cmdId']?.toString() ?? '';
+        final action = cmd['action']?.toString() ?? '';
+        final payload =
+            (cmd['payload'] as Map<String, dynamic>?) ?? <String, dynamic>{};
+        if (cmdId.isNotEmpty && cmdId != lastHandledCmdId && action.isNotEmpty) {
+          lastHandledCmdId = cmdId;
+          logs.insert(0, '[CLOUD] Nhận lệnh từ xa: $action');
+          if (logs.length > 60) logs.removeLast();
+          await CloudRelayService.clearRemoteCommand(
+            dbUrl: firebaseUrl,
+            roomPath: roomPath,
+          );
+          await applyCommand(action, payload);
+        }
+      }
+      await pushCloudStateIfHub();
+    } catch (_) {
+    } finally {
+      isCloudSyncing = false;
+    }
+  });
+
   Timer.periodic(const Duration(seconds: 4), (_) {
-    if (tvService.isConnected && isLocked) {
+    if (appMode != 'remote' && tvService.isConnected && isLocked) {
       tvService.pollForegroundApp();
     }
   });
 
-  // Auto-reconnect loop every 8s
   Timer.periodic(const Duration(seconds: 8), (_) {
-    if (!autoReconnect ||
+    if (appMode == 'remote' ||
+        !autoReconnect ||
         !hasPairedOnce ||
         userDisconnectedManually ||
         tvService.isConnected ||
@@ -329,13 +563,36 @@ void onGuardServiceStart(ServiceInstance service) async {
     autoConnectOrRediscover();
   });
 
-  // Commands from UI isolate
   service.on('requestState').listen((_) {
     emitState();
   });
 
-  service.on('connect').listen((data) async {
+  service.on('setCloudConfig').listen((data) async {
     if (data == null) return;
+    appMode = data['appMode'] as String? ?? appMode;
+    firebaseUrl = (data['firebaseUrl'] as String? ?? firebaseUrl).trim();
+    roomCode = (data['roomCode'] as String? ?? roomCode).trim();
+    roomSecret = (data['roomSecret'] as String? ?? roomSecret).trim();
+
+    if (appMode == 'remote') {
+      await tvService.disconnect();
+      cloudSyncStatus = 'Đang ở chế độ Điều khiển từ xa (4G/5G)';
+    } else if (appMode == 'hub') {
+      cloudSyncStatus = 'Đang kích hoạt Trạm tại nhà...';
+    } else {
+      cloudSyncStatus = 'Chế độ Wi-Fi nội bộ (không dùng Cloud)';
+    }
+
+    await persistState();
+    updateNotification();
+    emitState();
+    if (appMode == 'hub') {
+      await pushCloudStateIfHub(force: true);
+    }
+  });
+
+  service.on('connect').listen((data) async {
+    if (data == null || appMode == 'remote') return;
     userDisconnectedManually = false;
     consecutiveFailures = 0;
     disconnectedSince = null;
@@ -355,6 +612,7 @@ void onGuardServiceStart(ServiceInstance service) async {
       isConnecting = false;
       updateNotification();
       emitState();
+      await pushCloudStateIfHub(force: true);
     }
   });
 
@@ -365,61 +623,33 @@ void onGuardServiceStart(ServiceInstance service) async {
     if (resetTimerOnDisconnect) {
       remainingSeconds = 0;
       isLocked = false;
+      watchedSinceLastReminder = 0;
       sent5MinToast = false;
       sent1MinToast = false;
       await persistState();
     }
     updateNotification();
     emitState();
+    await pushCloudStateIfHub(force: true);
   });
 
-  service.on('setLimit').listen((data) async {
-    final mins = data?['minutes'] as int?;
-    if (mins == null || mins < 1 || mins > 600) return;
-    limitMinutes = mins;
-    remainingSeconds = mins * 60;
-    isLocked = false;
-    sent5MinToast = false;
-    sent1MinToast = false;
-    await persistState();
-    tvService.closeActiveAlert();
-    updateNotification();
-    emitState();
-  });
-
-  service.on('lockNow').listen((_) async {
-    await lockNow();
-  });
-
-  service.on('unlock').listen((data) async {
-    final addMins = data?['addMinutes'] as int? ?? 0;
-    isLocked = false;
-    if (addMins > 0) {
-      remainingSeconds = addMins * 60;
-      sent5MinToast = false;
-      sent1MinToast = false;
-    } else if (remainingSeconds <= 0) {
-      remainingSeconds = limitMinutes * 60;
-      sent5MinToast = false;
-      sent1MinToast = false;
-    }
-    await persistState();
-    tvService.closeActiveAlert();
-    tvService.showToast('Bố mẹ đã mở khóa YouTube.');
-    updateNotification();
-    emitState();
-  });
-
-  service.on('resetToZero').listen((_) async {
-    remainingSeconds = 0;
-    isLocked = false;
-    sent5MinToast = false;
-    sent1MinToast = false;
-    await persistState();
-    tvService.closeActiveAlert();
-    updateNotification();
-    emitState();
-  });
+  service.on('setLimit').listen((data) => applyCommand('setLimit', data ?? {}));
+  service.on('lockNow').listen((_) => applyCommand('lockNow', {}));
+  service.on('unlock').listen((data) => applyCommand('unlock', data ?? {}));
+  service.on('resetToZero').listen((_) => applyCommand('resetToZero', {}));
+  service
+      .on('setCustomMessage')
+      .listen((data) => applyCommand('setCustomMessage', data ?? {}));
+  service.on('testMessage').listen((_) => applyCommand('testMessage', {}));
+  service
+      .on('setPeriodicReminder')
+      .listen((data) => applyCommand('setPeriodicReminder', data ?? {}));
+  service
+      .on('testPeriodicReminder')
+      .listen((_) => applyCommand('testPeriodicReminder', {}));
+  service
+      .on('setGuardedIds')
+      .listen((data) => applyCommand('setGuardedIds', data ?? {}));
 
   service.on('setAutoReconnect').listen((data) async {
     autoReconnect = data?['value'] as bool? ?? autoReconnect;
@@ -433,34 +663,10 @@ void onGuardServiceStart(ServiceInstance service) async {
     emitState();
   });
 
-  service.on('setGuardedIds').listen((data) async {
-    final raw = data?['ids'] as List<dynamic>?;
-    if (raw != null) {
-      guardedIds = raw.map((e) => e.toString()).toList();
-      await persistState();
-      emitState();
-    }
-  });
-
-  service.on('setCustomMessage').listen((data) async {
-    final msg = (data?['message'] as String? ?? '').trim();
-    if (msg.isNotEmpty) {
-      customLockMessage = msg;
-      await persistState();
-      emitState();
-    }
-  });
-
-  service.on('testMessage').listen((_) {
-    if (tvService.isConnected) {
-      tvService.showAlert(message: customLockMessage, buttonLabel: 'Đóng');
-    }
-  });
-
   updateNotification();
   emitState();
 
-  if (autoReconnect && hasPairedOnce && tvIp.isNotEmpty) {
+  if (appMode != 'remote' && autoReconnect && hasPairedOnce && tvIp.isNotEmpty) {
     autoConnectOrRediscover();
   }
 }
