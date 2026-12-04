@@ -58,6 +58,7 @@ void onGuardServiceStart(ServiceInstance service) async {
   String lastHandledCmdId = '';
   bool isCloudSyncing = false;
   DateTime lastCloudPushTime = DateTime.fromMillisecondsSinceEpoch(0);
+  FirebaseSseListener? hubCommandSse;
 
   String tvIp = prefs.getString('tv_ip') ?? '';
   int tvPort = prefs.getInt('tv_port') ?? 3001;
@@ -66,7 +67,6 @@ void onGuardServiceStart(ServiceInstance service) async {
   bool resetTimerOnDisconnect =
       prefs.getBool('reset_timer_on_disconnect') ?? false;
 
-  // Tinh nang moi: Tu dong mo khoa & nap lai gio ban dau sau khi tat Tivi du N phut (mac dinh 30 phut)
   bool autoResetAfterOffEnabled =
       prefs.getBool('auto_reset_after_off_enabled') ?? true;
   int autoResetOffMinutes = prefs.getInt('auto_reset_off_minutes') ?? 30;
@@ -434,6 +434,36 @@ void onGuardServiceStart(ServiceInstance service) async {
     await pushCloudStateIfHub(force: true);
   }
 
+  Future<void> handleIncomingRemoteCmd(Map<String, dynamic> cmd) async {
+    final cmdId = cmd['cmdId']?.toString() ?? '';
+    final action = cmd['action']?.toString() ?? '';
+    final payload =
+        (cmd['payload'] as Map<String, dynamic>?) ?? <String, dynamic>{};
+    if (cmdId.isEmpty || cmdId == lastHandledCmdId || action.isEmpty) return;
+
+    lastHandledCmdId = cmdId;
+    logs.insert(0, '[CLOUD TỨC THÌ] Nhận lệnh từ xa: $action');
+    if (logs.length > 60) logs.removeLast();
+    final roomPath = CloudRelayService.buildRoomPath(pairingCode);
+    await CloudRelayService.clearRemoteCommand(roomPath: roomPath);
+    await applyCommand(action, payload);
+  }
+
+  void restartHubSseListener() {
+    hubCommandSse?.dispose();
+    hubCommandSse = null;
+    if (appMode != 'hub') return;
+    final roomPath = CloudRelayService.buildRoomPath(pairingCode);
+    if (roomPath.isEmpty) return;
+    hubCommandSse = FirebaseSseListener(
+      roomPath: roomPath,
+      nodeName: 'command',
+      onData: (cmd) {
+        handleIncomingRemoteCmd(cmd);
+      },
+    );
+  }
+
   Future<void> autoConnectOrRediscover() async {
     if (appMode == 'remote' || isConnecting || tvService.isConnected) return;
     isConnecting = true;
@@ -484,7 +514,6 @@ void onGuardServiceStart(ServiceInstance service) async {
     if (tvService.isConnected) {
       consecutiveFailures = 0;
 
-      // Kiem tra khi Tivi vua bat lai: neu da tat du N phut thi tu mo khoa & nap lai thoi gian ban dau
       final wasOff = disconnectedSince != null;
       final restedEnough = wasOff &&
           DateTime.now().difference(disconnectedSince!).inSeconds >=
@@ -581,7 +610,6 @@ void onGuardServiceStart(ServiceInstance service) async {
       final offSeconds =
           DateTime.now().difference(disconnectedSince!).inSeconds;
 
-      // Tu dong mo khoa & nap lai gio cai dat ban dau khi Tivi da tat lien tuc du N phut
       if (autoResetAfterOffEnabled &&
           !autoResetAppliedDuringOff &&
           offSeconds >= (autoResetOffMinutes * 60) &&
@@ -605,8 +633,8 @@ void onGuardServiceStart(ServiceInstance service) async {
     }
   });
 
-  // Cloud Hub poll loop every 2.5 seconds
-  Timer.periodic(const Duration(milliseconds: 2500), (_) async {
+  // Fallback heartbeat & command poll every 5 seconds (SSE handles instant <1s commands)
+  Timer.periodic(const Duration(seconds: 5), (_) async {
     if (appMode != 'hub' || isCloudSyncing) return;
     final roomPath = CloudRelayService.buildRoomPath(pairingCode);
     if (roomPath.isEmpty) return;
@@ -617,17 +645,7 @@ void onGuardServiceStart(ServiceInstance service) async {
         roomPath: roomPath,
       );
       if (cmd != null) {
-        final cmdId = cmd['cmdId']?.toString() ?? '';
-        final action = cmd['action']?.toString() ?? '';
-        final payload =
-            (cmd['payload'] as Map<String, dynamic>?) ?? <String, dynamic>{};
-        if (cmdId.isNotEmpty && cmdId != lastHandledCmdId && action.isNotEmpty) {
-          lastHandledCmdId = cmdId;
-          logs.insert(0, '[CLOUD] Nhận lệnh từ xa: $action');
-          if (logs.length > 60) logs.removeLast();
-          await CloudRelayService.clearRemoteCommand(roomPath: roomPath);
-          await applyCommand(action, payload);
-        }
+        await handleIncomingRemoteCmd(cmd);
       }
       await pushCloudStateIfHub();
     } catch (_) {
@@ -678,6 +696,7 @@ void onGuardServiceStart(ServiceInstance service) async {
     }
 
     await persistState();
+    restartHubSseListener();
     updateNotification();
     emitState();
     if (appMode == 'hub') {
@@ -762,6 +781,7 @@ void onGuardServiceStart(ServiceInstance service) async {
     emitState();
   });
 
+  restartHubSseListener();
   updateNotification();
   emitState();
 

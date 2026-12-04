@@ -70,6 +70,7 @@ class KidsGuardController extends ChangeNotifier {
   ];
 
   StreamSubscription<Map<String, dynamic>?>? _stateSub;
+  FirebaseSseListener? _remoteStateSse;
   Timer? _remotePollTimer;
   bool _isPollingRemote = false;
 
@@ -84,7 +85,7 @@ class KidsGuardController extends ChangeNotifier {
     if (remoteHubLastSeenMs == null) return false;
     final diffSec =
         (DateTime.now().millisecondsSinceEpoch - remoteHubLastSeenMs!) ~/ 1000;
-    return diffSec <= 20;
+    return diffSec <= 25;
   }
 
   Future<void> _init() async {
@@ -194,6 +195,7 @@ class KidsGuardController extends ChangeNotifier {
       notifyListeners();
     });
 
+    _restartRemoteSse();
     _startRemotePollLoop();
 
     _bgService.invoke('requestState');
@@ -202,9 +204,63 @@ class KidsGuardController extends ChangeNotifier {
     });
   }
 
+  void _applyRemoteHubSnapshot(Map<String, dynamic> data) {
+    remoteHubLastSeenMs = data['updatedAtMs'] as int? ??
+        DateTime.now().millisecondsSinceEpoch;
+    final hubOnline = isRemoteHubOnline;
+    tvIp = data['tvIp'] as String? ?? tvIp;
+    isConnected = hubOnline && (data['isConnected'] as bool? ?? false);
+    connectionStatus = hubOnline
+        ? (data['connectionStatus'] as String? ?? 'Đã kết nối từ xa')
+        : 'Trạm tại nhà đang ngoại tuyến';
+    currentForegroundApp = data['currentForegroundApp'] as String? ?? '';
+    limitMinutes = data['limitMinutes'] as int? ?? limitMinutes;
+    remainingSeconds = data['remainingSeconds'] as int? ?? remainingSeconds;
+    isLocked = data['isLocked'] as bool? ?? isLocked;
+    customLockMessage =
+        data['customLockMessage'] as String? ?? customLockMessage;
+    periodicReminderEnabled =
+        data['periodicReminderEnabled'] as bool? ?? periodicReminderEnabled;
+    periodicReminderMinutes =
+        data['periodicReminderMinutes'] as int? ?? periodicReminderMinutes;
+    periodicReminderMessage =
+        data['periodicReminderMessage'] as String? ?? periodicReminderMessage;
+    autoResetAfterOffEnabled = data['autoResetAfterOffEnabled'] as bool? ??
+        autoResetAfterOffEnabled;
+    autoResetOffMinutes =
+        data['autoResetOffMinutes'] as int? ?? autoResetOffMinutes;
+
+    final gIds = (data['guardedIds'] as List<dynamic>?)
+        ?.map((e) => e.toString())
+        .toList();
+    if (gIds != null) {
+      for (final app in apps) {
+        app.guarded = gIds.contains(app.id);
+      }
+    }
+
+    cloudSyncStatus = hubOnline
+        ? 'Đã kết nối từ xa tức thì • Mã: $pairingCode'
+        : 'Trạm tại nhà tạm mất mạng';
+    notifyListeners();
+  }
+
+  void _restartRemoteSse() {
+    _remoteStateSse?.dispose();
+    _remoteStateSse = null;
+    if (!isRemoteMode) return;
+    final roomPath = CloudRelayService.buildRoomPath(pairingCode);
+    if (roomPath.isEmpty) return;
+    _remoteStateSse = FirebaseSseListener(
+      roomPath: roomPath,
+      nodeName: 'state',
+      onData: _applyRemoteHubSnapshot,
+    );
+  }
+
   void _startRemotePollLoop() {
     _remotePollTimer?.cancel();
-    _remotePollTimer = Timer.periodic(const Duration(seconds: 2), (_) async {
+    _remotePollTimer = Timer.periodic(const Duration(seconds: 6), (_) async {
       if (!isRemoteMode || _isPollingRemote) return;
       await refreshRemoteStateNow();
     });
@@ -226,46 +282,10 @@ class KidsGuardController extends ChangeNotifier {
         isConnected = false;
         cloudSyncStatus = 'Chưa thấy máy Trạm tại nhà với mã $pairingCode';
         connectionStatus = 'Kiểm tra máy ở nhà đã bật chế độ Trạm tại nhà chưa';
+        notifyListeners();
       } else {
-        remoteHubLastSeenMs = data['updatedAtMs'] as int?;
-        final hubOnline = isRemoteHubOnline;
-        tvIp = data['tvIp'] as String? ?? tvIp;
-        isConnected = hubOnline && (data['isConnected'] as bool? ?? false);
-        connectionStatus = hubOnline
-            ? (data['connectionStatus'] as String? ?? 'Đã kết nối từ xa')
-            : 'Trạm tại nhà đang ngoại tuyến';
-        currentForegroundApp = data['currentForegroundApp'] as String? ?? '';
-        limitMinutes = data['limitMinutes'] as int? ?? limitMinutes;
-        remainingSeconds = data['remainingSeconds'] as int? ?? remainingSeconds;
-        isLocked = data['isLocked'] as bool? ?? isLocked;
-        customLockMessage =
-            data['customLockMessage'] as String? ?? customLockMessage;
-        periodicReminderEnabled =
-            data['periodicReminderEnabled'] as bool? ?? periodicReminderEnabled;
-        periodicReminderMinutes =
-            data['periodicReminderMinutes'] as int? ?? periodicReminderMinutes;
-        periodicReminderMessage =
-            data['periodicReminderMessage'] as String? ??
-                periodicReminderMessage;
-        autoResetAfterOffEnabled = data['autoResetAfterOffEnabled'] as bool? ??
-            autoResetAfterOffEnabled;
-        autoResetOffMinutes =
-            data['autoResetOffMinutes'] as int? ?? autoResetOffMinutes;
-
-        final gIds = (data['guardedIds'] as List<dynamic>?)
-            ?.map((e) => e.toString())
-            .toList();
-        if (gIds != null) {
-          for (final app in apps) {
-            app.guarded = gIds.contains(app.id);
-          }
-        }
-
-        cloudSyncStatus = hubOnline
-            ? 'Đã kết nối từ xa • Mã: $pairingCode'
-            : 'Trạm tại nhà tạm mất mạng';
+        _applyRemoteHubSnapshot(data);
       }
-      notifyListeners();
     } finally {
       _isPollingRemote = false;
     }
@@ -305,6 +325,7 @@ class KidsGuardController extends ChangeNotifier {
       'pairingCode': pairingCode,
     });
 
+    _restartRemoteSse();
     if (isRemoteMode) {
       await refreshRemoteStateNow();
     }
@@ -331,7 +352,8 @@ class KidsGuardController extends ChangeNotifier {
       );
       if (logs.length > 60) logs.removeLast();
       notifyListeners();
-      Future<void>.delayed(const Duration(seconds: 2), refreshRemoteStateNow);
+      Future<void>.delayed(
+          const Duration(milliseconds: 700), refreshRemoteStateNow);
     } else {
       _bgService.invoke(action, payload);
     }
@@ -532,6 +554,7 @@ class KidsGuardController extends ChangeNotifier {
   @override
   void dispose() {
     _stateSub?.cancel();
+    _remoteStateSse?.dispose();
     _remotePollTimer?.cancel();
     super.dispose();
   }
