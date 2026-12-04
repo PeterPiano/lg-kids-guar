@@ -65,6 +65,18 @@ void onGuardServiceStart(ServiceInstance service) async {
   bool autoReconnect = prefs.getBool('auto_reconnect') ?? true;
   bool resetTimerOnDisconnect =
       prefs.getBool('reset_timer_on_disconnect') ?? false;
+
+  // Tinh nang moi: Tu dong mo khoa & nap lai gio ban dau sau khi tat Tivi du N phut (mac dinh 30 phut)
+  bool autoResetAfterOffEnabled =
+      prefs.getBool('auto_reset_after_off_enabled') ?? true;
+  int autoResetOffMinutes = prefs.getInt('auto_reset_off_minutes') ?? 30;
+  final savedDisconnMs = prefs.getInt('tv_disconnected_since_ms');
+  DateTime? disconnectedSince = savedDisconnMs != null
+      ? DateTime.fromMillisecondsSinceEpoch(savedDisconnMs)
+      : null;
+  bool autoResetAppliedDuringOff =
+      prefs.getBool('auto_reset_applied_during_off') ?? false;
+
   bool hasPairedOnce = (prefs.getBool('has_paired_once') ?? false) ||
       await tvService.hasSavedClientKey();
 
@@ -95,7 +107,6 @@ void onGuardServiceStart(ServiceInstance service) async {
   bool userDisconnectedManually = false;
   bool isConnecting = false;
   int consecutiveFailures = 0;
-  DateTime? disconnectedSince;
   bool sent5MinToast = remainingSeconds <= 300;
   bool sent1MinToast = remainingSeconds <= 60;
   DateTime lastKickTime = DateTime.fromMillisecondsSinceEpoch(0);
@@ -136,6 +147,17 @@ void onGuardServiceStart(ServiceInstance service) async {
     await prefs.setBool('tv_wss', useSecureWss);
     await prefs.setBool('auto_reconnect', autoReconnect);
     await prefs.setBool('reset_timer_on_disconnect', resetTimerOnDisconnect);
+    await prefs.setBool(
+        'auto_reset_after_off_enabled', autoResetAfterOffEnabled);
+    await prefs.setInt('auto_reset_off_minutes', autoResetOffMinutes);
+    await prefs.setBool(
+        'auto_reset_applied_during_off', autoResetAppliedDuringOff);
+    if (disconnectedSince != null) {
+      await prefs.setInt(
+          'tv_disconnected_since_ms', disconnectedSince!.millisecondsSinceEpoch);
+    } else {
+      await prefs.remove('tv_disconnected_since_ms');
+    }
     await prefs.setInt('limit_minutes', limitMinutes);
     await prefs.setInt('remaining_seconds', remainingSeconds);
     await prefs.setBool('is_locked', isLocked);
@@ -156,6 +178,8 @@ void onGuardServiceStart(ServiceInstance service) async {
       'useSecureWss': useSecureWss,
       'autoReconnect': autoReconnect,
       'resetTimerOnDisconnect': resetTimerOnDisconnect,
+      'autoResetAfterOffEnabled': autoResetAfterOffEnabled,
+      'autoResetOffMinutes': autoResetOffMinutes,
       'isConnected': tvService.isConnected,
       'connectionStatus': connectionStatus,
       'currentForegroundApp': currentForegroundApp,
@@ -187,7 +211,9 @@ void onGuardServiceStart(ServiceInstance service) async {
         title = 'LG Kids Guard$hubTag • ĐÃ KHÓA YOUTUBE';
         content = tvService.isConnected
             ? 'Đang giữ khóa trên Tivi ($tvIp)'
-            : 'Đã khóa • Đang chờ kết nối Tivi';
+            : (autoResetAfterOffEnabled
+                ? 'Tivi đang tắt • Nghỉ đủ $autoResetOffMinutes phút sẽ tự mở lại'
+                : 'Đã khóa • Đang chờ kết nối Tivi');
       } else if (!tvService.isConnected) {
         content = 'Chưa kết nối Tivi • Còn ${formatClock(remainingSeconds)}';
       } else if (isAppGuarded(currentForegroundApp)) {
@@ -227,6 +253,8 @@ void onGuardServiceStart(ServiceInstance service) async {
         'periodicReminderEnabled': periodicReminderEnabled,
         'periodicReminderMinutes': periodicReminderMinutes,
         'periodicReminderMessage': periodicReminderMessage,
+        'autoResetAfterOffEnabled': autoResetAfterOffEnabled,
+        'autoResetOffMinutes': autoResetOffMinutes,
         'guardedIds': guardedIds,
       },
     );
@@ -234,6 +262,30 @@ void onGuardServiceStart(ServiceInstance service) async {
         ? 'Trạm tại nhà đang online • Mã ghép đôi: $pairingCode'
         : 'Đang mất kết nối Internet — sẽ tự đồng bộ lại';
     emitState();
+  }
+
+  Future<void> restoreInitialLimitAfterRest({bool notifyTv = false}) async {
+    isLocked = false;
+    remainingSeconds = limitMinutes * 60;
+    watchedSinceLastReminder = 0;
+    sent5MinToast = false;
+    sent1MinToast = false;
+    autoResetAppliedDuringOff = true;
+    logs.insert(
+      0,
+      '[AUTO-RESET] Tivi đã tắt đủ $autoResetOffMinutes phút -> Tự mở khóa & nạp lại $limitMinutes phút',
+    );
+    if (logs.length > 60) logs.removeLast();
+    await persistState();
+    if (notifyTv && tvService.isConnected) {
+      tvService.closeActiveAlert();
+      tvService.showToast(
+        'Đã nghỉ đủ $autoResetOffMinutes phút! Bạn có $limitMinutes phút xem YouTube.',
+      );
+    }
+    updateNotification();
+    emitState();
+    await pushCloudStateIfHub(force: true);
   }
 
   void enforceLockOnTv(String appId, {required bool isRetry}) {
@@ -353,6 +405,22 @@ void onGuardServiceStart(ServiceInstance service) async {
           tvService.showToast(periodicReminderMessage);
         }
         break;
+      case 'setAutoResetAfterOff':
+        if (data.containsKey('enabled')) {
+          autoResetAfterOffEnabled =
+              data['enabled'] as bool? ?? autoResetAfterOffEnabled;
+          if (autoResetAfterOffEnabled) {
+            resetTimerOnDisconnect = false;
+          }
+        }
+        if (data.containsKey('minutes')) {
+          final mins = data['minutes'] as int?;
+          if (mins != null && mins >= 1 && mins <= 240) {
+            autoResetOffMinutes = mins;
+          }
+        }
+        await persistState();
+        break;
       case 'setGuardedIds':
         final raw = data['ids'] as List<dynamic>?;
         if (raw != null) {
@@ -415,13 +483,37 @@ void onGuardServiceStart(ServiceInstance service) async {
     connectionStatus = status;
     if (tvService.isConnected) {
       consecutiveFailures = 0;
-      disconnectedSince = null;
+
+      // Kiem tra khi Tivi vua bat lai: neu da tat du N phut thi tu mo khoa & nap lai thoi gian ban dau
+      final wasOff = disconnectedSince != null;
+      final restedEnough = wasOff &&
+          DateTime.now().difference(disconnectedSince!).inSeconds >=
+              (autoResetOffMinutes * 60);
+
+      if (autoResetAfterOffEnabled &&
+          restedEnough &&
+          (!autoResetAppliedDuringOff ||
+              isLocked ||
+              remainingSeconds < limitMinutes * 60)) {
+        disconnectedSince = null;
+        autoResetAppliedDuringOff = false;
+        await restoreInitialLimitAfterRest(notifyTv: true);
+      } else {
+        disconnectedSince = null;
+        autoResetAppliedDuringOff = false;
+        await persistState();
+      }
+
       if (!hasPairedOnce) {
         hasPairedOnce = true;
         await prefs.setBool('has_paired_once', true);
       }
     } else if (status.contains('Đã ngắt kết nối')) {
-      disconnectedSince ??= DateTime.now();
+      if (disconnectedSince == null) {
+        disconnectedSince = DateTime.now();
+        autoResetAppliedDuringOff = false;
+        await persistState();
+      }
     }
     updateNotification();
     emitState();
@@ -485,21 +577,31 @@ void onGuardServiceStart(ServiceInstance service) async {
           await pushCloudStateIfHub();
         }
       }
-    } else if (!tvService.isConnected &&
-        resetTimerOnDisconnect &&
-        disconnectedSince != null &&
-        DateTime.now().difference(disconnectedSince!).inSeconds >= 45 &&
-        (remainingSeconds > 0 || isLocked)) {
-      remainingSeconds = 0;
-      isLocked = false;
-      watchedSinceLastReminder = 0;
-      sent5MinToast = false;
-      sent1MinToast = false;
-      currentForegroundApp = '';
-      await persistState();
-      updateNotification();
-      emitState();
-      await pushCloudStateIfHub(force: true);
+    } else if (!tvService.isConnected && disconnectedSince != null) {
+      final offSeconds =
+          DateTime.now().difference(disconnectedSince!).inSeconds;
+
+      // Tu dong mo khoa & nap lai gio cai dat ban dau khi Tivi da tat lien tuc du N phut
+      if (autoResetAfterOffEnabled &&
+          !autoResetAppliedDuringOff &&
+          offSeconds >= (autoResetOffMinutes * 60) &&
+          (isLocked || remainingSeconds < limitMinutes * 60)) {
+        await restoreInitialLimitAfterRest(notifyTv: false);
+      } else if (!autoResetAfterOffEnabled &&
+          resetTimerOnDisconnect &&
+          offSeconds >= 45 &&
+          (remainingSeconds > 0 || isLocked)) {
+        remainingSeconds = 0;
+        isLocked = false;
+        watchedSinceLastReminder = 0;
+        sent5MinToast = false;
+        sent1MinToast = false;
+        currentForegroundApp = '';
+        await persistState();
+        updateNotification();
+        emitState();
+        await pushCloudStateIfHub(force: true);
+      }
     }
   });
 
@@ -587,7 +689,6 @@ void onGuardServiceStart(ServiceInstance service) async {
     if (data == null || appMode == 'remote') return;
     userDisconnectedManually = false;
     consecutiveFailures = 0;
-    disconnectedSince = null;
     tvIp = (data['ip'] as String? ?? tvIp).trim();
     tvPort = data['port'] as int? ?? tvPort;
     useSecureWss = data['secureWss'] as bool? ?? useSecureWss;
@@ -612,7 +713,7 @@ void onGuardServiceStart(ServiceInstance service) async {
     userDisconnectedManually = true;
     await tvService.disconnect();
     currentForegroundApp = '';
-    if (resetTimerOnDisconnect) {
+    if (resetTimerOnDisconnect && !autoResetAfterOffEnabled) {
       remainingSeconds = 0;
       isLocked = false;
       watchedSinceLastReminder = 0;
@@ -640,6 +741,9 @@ void onGuardServiceStart(ServiceInstance service) async {
       .on('testPeriodicReminder')
       .listen((_) => applyCommand('testPeriodicReminder', {}));
   service
+      .on('setAutoResetAfterOff')
+      .listen((data) => applyCommand('setAutoResetAfterOff', data ?? {}));
+  service
       .on('setGuardedIds')
       .listen((data) => applyCommand('setGuardedIds', data ?? {}));
 
@@ -651,6 +755,9 @@ void onGuardServiceStart(ServiceInstance service) async {
 
   service.on('setResetOnDisconnect').listen((data) async {
     resetTimerOnDisconnect = data?['value'] as bool? ?? resetTimerOnDisconnect;
+    if (resetTimerOnDisconnect) {
+      autoResetAfterOffEnabled = false;
+    }
     await persistState();
     emitState();
   });

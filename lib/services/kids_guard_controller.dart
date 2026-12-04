@@ -38,6 +38,8 @@ class KidsGuardController extends ChangeNotifier {
   bool useSecureWss = true;
   bool autoReconnect = true;
   bool resetTimerOnDisconnect = false;
+  bool autoResetAfterOffEnabled = true;
+  int autoResetOffMinutes = 30;
   bool isInitialized = false;
 
   bool isConnected = false;
@@ -100,6 +102,9 @@ class KidsGuardController extends ChangeNotifier {
     autoReconnect = prefs.getBool('auto_reconnect') ?? true;
     resetTimerOnDisconnect =
         prefs.getBool('reset_timer_on_disconnect') ?? false;
+    autoResetAfterOffEnabled =
+        prefs.getBool('auto_reset_after_off_enabled') ?? true;
+    autoResetOffMinutes = prefs.getInt('auto_reset_off_minutes') ?? 30;
     limitMinutes = prefs.getInt('limit_minutes') ?? 60;
     remainingSeconds =
         prefs.getInt('remaining_seconds') ?? (limitMinutes * 60);
@@ -148,6 +153,10 @@ class KidsGuardController extends ChangeNotifier {
         autoReconnect = data['autoReconnect'] as bool? ?? autoReconnect;
         resetTimerOnDisconnect =
             data['resetTimerOnDisconnect'] as bool? ?? resetTimerOnDisconnect;
+        autoResetAfterOffEnabled = data['autoResetAfterOffEnabled'] as bool? ??
+            autoResetAfterOffEnabled;
+        autoResetOffMinutes =
+            data['autoResetOffMinutes'] as int? ?? autoResetOffMinutes;
         isConnected = data['isConnected'] as bool? ?? isConnected;
         connectionStatus =
             data['connectionStatus'] as String? ?? connectionStatus;
@@ -238,6 +247,10 @@ class KidsGuardController extends ChangeNotifier {
         periodicReminderMessage =
             data['periodicReminderMessage'] as String? ??
                 periodicReminderMessage;
+        autoResetAfterOffEnabled = data['autoResetAfterOffEnabled'] as bool? ??
+            autoResetAfterOffEnabled;
+        autoResetOffMinutes =
+            data['autoResetOffMinutes'] as int? ?? autoResetOffMinutes;
 
         final gIds = (data['guardedIds'] as List<dynamic>?)
             ?.map((e) => e.toString())
@@ -332,8 +345,24 @@ class KidsGuardController extends ChangeNotifier {
 
   Future<void> setResetTimerOnDisconnect(bool value) async {
     resetTimerOnDisconnect = value;
+    if (value) autoResetAfterOffEnabled = false;
     _bgService.invoke('setResetOnDisconnect', {'value': value});
     notifyListeners();
+  }
+
+  Future<void> setAutoResetAfterOffEnabled(bool value) async {
+    autoResetAfterOffEnabled = value;
+    if (value) resetTimerOnDisconnect = false;
+    await _dispatchAction('setAutoResetAfterOff', {'enabled': value});
+    notifyListeners();
+  }
+
+  Future<bool> setAutoResetOffMinutes(int minutes) async {
+    if (minutes < 1 || minutes > 240) return false;
+    autoResetOffMinutes = minutes;
+    await _dispatchAction('setAutoResetAfterOff', {'minutes': minutes});
+    notifyListeners();
+    return true;
   }
 
   Future<void> resetTimerToZero() async {

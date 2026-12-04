@@ -18,12 +18,14 @@ class _HomeScreenState extends State<HomeScreen> {
   late TextEditingController _reminderMinCtrl;
   late TextEditingController _reminderMsgCtrl;
   late TextEditingController _remoteCodeCtrl;
+  late TextEditingController _autoResetOffMinCtrl;
 
   final FocusNode _ipFocus = FocusNode();
   final FocusNode _msgFocus = FocusNode();
   final FocusNode _reminderMinFocus = FocusNode();
   final FocusNode _reminderMsgFocus = FocusNode();
   final FocusNode _remoteCodeFocus = FocusNode();
+  final FocusNode _autoResetOffMinFocus = FocusNode();
 
   String _lastSyncedIp = '';
   bool _syncedInitialSettings = false;
@@ -40,6 +42,8 @@ class _HomeScreenState extends State<HomeScreen> {
         TextEditingController(text: c.periodicReminderMinutes.toString());
     _reminderMsgCtrl = TextEditingController(text: c.periodicReminderMessage);
     _remoteCodeCtrl = TextEditingController(text: c.pairingCode);
+    _autoResetOffMinCtrl =
+        TextEditingController(text: c.autoResetOffMinutes.toString());
     _selectedCloudMode = c.appMode;
     _lastSyncedIp = c.tvIp;
   }
@@ -52,11 +56,13 @@ class _HomeScreenState extends State<HomeScreen> {
     _reminderMinCtrl.dispose();
     _reminderMsgCtrl.dispose();
     _remoteCodeCtrl.dispose();
+    _autoResetOffMinCtrl.dispose();
     _ipFocus.dispose();
     _msgFocus.dispose();
     _reminderMinFocus.dispose();
     _reminderMsgFocus.dispose();
     _remoteCodeFocus.dispose();
+    _autoResetOffMinFocus.dispose();
     super.dispose();
   }
 
@@ -133,6 +139,9 @@ class _HomeScreenState extends State<HomeScreen> {
           }
           if (!_reminderMsgFocus.hasFocus) {
             _reminderMsgCtrl.text = c.periodicReminderMessage;
+          }
+          if (!_autoResetOffMinFocus.hasFocus) {
+            _autoResetOffMinCtrl.text = c.autoResetOffMinutes.toString();
           }
           if (!_remoteCodeFocus.hasFocus && c.isRemoteMode) {
             _remoteCodeCtrl.text = c.pairingCode;
@@ -398,10 +407,15 @@ class _HomeScreenState extends State<HomeScreen> {
                   ),
                   SwitchListTile(
                     contentPadding: EdgeInsets.zero,
-                    title: const Text(
-                        'Tự reset về 00:00 khi mất kết nối / tắt Tivi'),
-                    value: c.resetTimerOnDisconnect,
-                    onChanged: (v) => c.setResetTimerOnDisconnect(v),
+                    title: Text(
+                      'Tắt Tivi ${c.autoResetOffMinutes} phút → tự mở khóa & nạp lại ${c.limitMinutes} phút',
+                    ),
+                    subtitle: const Text(
+                      'Đổi số phút nghỉ trong tab Cài đặt',
+                      style: TextStyle(fontSize: 12),
+                    ),
+                    value: c.autoResetAfterOffEnabled,
+                    onChanged: (v) => c.setAutoResetAfterOffEnabled(v),
                   ),
                 ],
               ),
@@ -611,7 +625,95 @@ class _HomeScreenState extends State<HomeScreen> {
     return ListView(
       padding: const EdgeInsets.all(16),
       children: [
-        // CARD 1: 1-TAP REMOTE CONTROL (NO FIREBASE URL NEEDED!)
+        // CARD 0: AUTO UNLOCK & RESTORE AFTER TV OFF (30 MIN DEFAULT)
+        Card(
+          child: Padding(
+            padding: const EdgeInsets.all(16),
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                SwitchListTile(
+                  contentPadding: EdgeInsets.zero,
+                  title: const Text(
+                    'Tự mở khóa & nạp lại giờ sau khi tắt Tivi',
+                    style: TextStyle(fontWeight: FontWeight.bold),
+                  ),
+                  subtitle: Text(
+                    c.autoResetAfterOffEnabled
+                        ? 'Sau khi tắt Tivi liên tục ${c.autoResetOffMinutes} phút, mở lại Tivi sẽ tự kết nối và khôi phục về ${c.limitMinutes} phút.'
+                        : 'Đang tắt — cần mở khóa thủ công bằng PIN.',
+                  ),
+                  value: c.autoResetAfterOffEnabled,
+                  onChanged: (v) => c.setAutoResetAfterOffEnabled(v),
+                ),
+                if (c.autoResetAfterOffEnabled) ...[
+                  const SizedBox(height: 8),
+                  Wrap(
+                    spacing: 8,
+                    runSpacing: 8,
+                    children: [
+                      for (final mins in [15, 30, 45, 60])
+                        ChoiceChip(
+                          label: Text('$mins phút'),
+                          selected: c.autoResetOffMinutes == mins,
+                          onSelected: (_) async {
+                            _autoResetOffMinCtrl.text = mins.toString();
+                            await c.setAutoResetOffMinutes(mins);
+                          },
+                        ),
+                    ],
+                  ),
+                  const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      Expanded(
+                        child: TextField(
+                          controller: _autoResetOffMinCtrl,
+                          focusNode: _autoResetOffMinFocus,
+                          keyboardType: TextInputType.number,
+                          decoration: const InputDecoration(
+                            labelText: 'Thời gian tắt Tivi nghỉ (phút)',
+                            hintText: 'Mặc định: 30 (1–240 phút)',
+                            border: OutlineInputBorder(),
+                            isDense: true,
+                          ),
+                        ),
+                      ),
+                      const SizedBox(width: 8),
+                      FilledButton.tonal(
+                        onPressed: () async {
+                          final mins =
+                              int.tryParse(_autoResetOffMinCtrl.text.trim());
+                          if (mins == null || mins < 1 || mins > 240) {
+                            ScaffoldMessenger.of(context).showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                    'Vui lòng nhập từ 1 đến 240 phút.'),
+                              ),
+                            );
+                            return;
+                          }
+                          await c.setAutoResetOffMinutes(mins);
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                  'Đã lưu: tắt Tivi $mins phút sẽ tự mở khóa & đặt lại ${c.limitMinutes} phút.'),
+                            ),
+                          );
+                        },
+                        child: const Text('Lưu'),
+                      ),
+                    ],
+                  ),
+                ],
+              ],
+            ),
+          ),
+        ),
+        const SizedBox(height: 16),
+
+        // CARD 1: 1-TAP REMOTE CONTROL
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
