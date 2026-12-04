@@ -4,17 +4,12 @@ import 'dart:io';
 import 'dart:math';
 
 /// Dich vu dong bo dam may qua Firebase Realtime Database REST API + SSE Streaming
-/// Su dung ket noi Keep-Alive va Server-Sent Events (text/event-stream) de giam do tre xuong ~0.5 - 1.5 giay
+/// Ho tro redirect SSE va fallback polling nhanh (~1 - 1.5 giay) on dinh tren moi mang 4G/Wi-Fi
 class CloudRelayService {
   static const String defaultFirebaseDbUrl =
       'https://remote-tv-gl-default-rtdb.asia-southeast1.firebasedatabase.app';
 
   static const _alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
-
-  // Tai su dung HttpClient (Keep-Alive) de tranh bat tay TLS moi moi lan gui lenh
-  static final HttpClient _sharedClient = HttpClient()
-    ..connectionTimeout = const Duration(seconds: 5)
-    ..idleTimeout = const Duration(seconds: 30);
 
   static String generatePairingCode() {
     final rnd = Random.secure();
@@ -98,30 +93,38 @@ class CloudRelayService {
     if (roomPath.isEmpty) return;
     final uri =
         Uri.parse('$defaultFirebaseDbUrl/lg_kids_guard/$roomPath/command.json');
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
-      final req = await _sharedClient.deleteUrl(uri);
-      final res = await req.close().timeout(const Duration(seconds: 4));
+      final req = await client.deleteUrl(uri);
+      final res = await req.close().timeout(const Duration(seconds: 5));
       await res.drain<void>();
-    } catch (_) {}
+    } catch (_) {
+    } finally {
+      client.close(force: true);
+    }
   }
 
   static Future<bool> _putJson(Uri uri, Map<String, dynamic> body) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
-      final req = await _sharedClient.putUrl(uri);
+      final req = await client.putUrl(uri);
       req.headers.contentType = ContentType.json;
       req.add(utf8.encode(jsonEncode(body)));
-      final res = await req.close().timeout(const Duration(seconds: 4));
+      final res = await req.close().timeout(const Duration(seconds: 5));
       await res.drain<void>();
       return res.statusCode >= 200 && res.statusCode < 300;
     } catch (_) {
       return false;
+    } finally {
+      client.close(force: true);
     }
   }
 
   static Future<Map<String, dynamic>?> _getJson(Uri uri) async {
+    final client = HttpClient()..connectionTimeout = const Duration(seconds: 5);
     try {
-      final req = await _sharedClient.getUrl(uri);
-      final res = await req.close().timeout(const Duration(seconds: 4));
+      final req = await client.getUrl(uri);
+      final res = await req.close().timeout(const Duration(seconds: 5));
       if (res.statusCode < 200 || res.statusCode >= 300) {
         await res.drain<void>();
         return null;
@@ -133,12 +136,14 @@ class CloudRelayService {
       return null;
     } catch (_) {
       return null;
+    } finally {
+      client.close(force: true);
     }
   }
 }
 
 /// Lang nghe luong du lieu thoi gian thuc (Server-Sent Events) tu Firebase Realtime Database
-/// Nhan lenh / trang thai tuc thi (~0.5 giay) va tu dong ket noi lai neu mang chap chon
+/// Tu xu ly redirect 302/307 giu nguyen header Accept: text/event-stream
 class FirebaseSseListener {
   final String roomPath;
   final String nodeName; // 'command' hoac 'state'
@@ -156,6 +161,34 @@ class FirebaseSseListener {
     _connectLoop();
   }
 
+  Future<HttpClientResponse?> _openSseWithRedirects(
+    HttpClient client,
+    Uri initialUri,
+  ) async {
+    var currentUri = initialUri;
+    for (var hops = 0; hops < 4; hops++) {
+      final req = await client.getUrl(currentUri);
+      req.followRedirects = false;
+      req.headers.set('Accept', 'text/event-stream');
+      req.headers.set('Cache-Control', 'no-cache');
+      final res = await req.close().timeout(const Duration(seconds: 8));
+
+      if (res.statusCode == 301 ||
+          res.statusCode == 302 ||
+          res.statusCode == 303 ||
+          res.statusCode == 307 ||
+          res.statusCode == 308) {
+        final loc = res.headers.value(HttpHeaders.locationHeader);
+        await res.drain<void>();
+        if (loc == null || loc.isEmpty) return null;
+        currentUri = currentUri.resolve(loc);
+        continue;
+      }
+      return res;
+    }
+    return null;
+  }
+
   Future<void> _connectLoop() async {
     while (!_disposed) {
       if (roomPath.isEmpty) {
@@ -169,12 +202,8 @@ class FirebaseSseListener {
       _client = HttpClient()..connectionTimeout = const Duration(seconds: 8);
 
       try {
-        final req = await _client!.getUrl(uri);
-        req.headers.set('Accept', 'text/event-stream');
-        req.headers.set('Cache-Control', 'no-cache');
-        final res = await req.close().timeout(const Duration(seconds: 10));
-
-        if (res.statusCode >= 200 && res.statusCode < 300) {
+        final res = await _openSseWithRedirects(_client!, uri);
+        if (res != null && res.statusCode >= 200 && res.statusCode < 300) {
           final done = Completer<void>();
           String currentEvent = '';
 
@@ -215,7 +244,7 @@ class FirebaseSseListener {
           await done.future;
           await _sub?.cancel();
           _sub = null;
-        } else {
+        } else if (res != null) {
           await res.drain<void>();
         }
       } catch (_) {

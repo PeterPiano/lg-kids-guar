@@ -41,7 +41,7 @@ class _HomeScreenState extends State<HomeScreen> {
     _reminderMinCtrl =
         TextEditingController(text: c.periodicReminderMinutes.toString());
     _reminderMsgCtrl = TextEditingController(text: c.periodicReminderMessage);
-    _remoteCodeCtrl = TextEditingController(text: c.pairingCode);
+    _remoteCodeCtrl = TextEditingController(text: c.remotePairingCode);
     _autoResetOffMinCtrl =
         TextEditingController(text: c.autoResetOffMinutes.toString());
     _selectedCloudMode = c.appMode;
@@ -143,8 +143,8 @@ class _HomeScreenState extends State<HomeScreen> {
           if (!_autoResetOffMinFocus.hasFocus) {
             _autoResetOffMinCtrl.text = c.autoResetOffMinutes.toString();
           }
-          if (!_remoteCodeFocus.hasFocus && c.isRemoteMode) {
-            _remoteCodeCtrl.text = c.pairingCode;
+          if (!_remoteCodeFocus.hasFocus) {
+            _remoteCodeCtrl.text = c.remotePairingCode;
           }
         }
         if (c.isInitialized && !_ipFocus.hasFocus && c.tvIp != _lastSyncedIp) {
@@ -713,7 +713,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         const SizedBox(height: 16),
 
-        // CARD 1: 1-TAP REMOTE CONTROL
+        // CARD 1: 1-TAP REMOTE CONTROL (SAVES REMOTE CODE ACROSS MODE SWITCHES)
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -759,7 +759,10 @@ class _HomeScreenState extends State<HomeScreen> {
                       selected: _selectedCloudMode == 'remote',
                       onSelected: (_) {
                         setState(() => _selectedCloudMode = 'remote');
-                        if (!c.isRemoteMode) _remoteCodeCtrl.clear();
+                        if (_remoteCodeCtrl.text.trim().isEmpty &&
+                            c.remotePairingCode.isNotEmpty) {
+                          _remoteCodeCtrl.text = c.remotePairingCode;
+                        }
                       },
                     ),
                   ],
@@ -812,8 +815,14 @@ class _HomeScreenState extends State<HomeScreen> {
                               label: const Text('Sao chép mã'),
                             ),
                             TextButton.icon(
-                              onPressed: () {
-                                c.generateNewCode();
+                              onPressed: () async {
+                                final newCode = await c.generateNewCode();
+                                if (!mounted) return;
+                                ScaffoldMessenger.of(context).showSnackBar(
+                                  SnackBar(
+                                    content: Text('Đã đổi sang mã mới: $newCode'),
+                                  ),
+                                );
                               },
                               icon: const Icon(Icons.refresh, size: 16),
                               label: const Text('Đổi mã mới'),
@@ -831,7 +840,7 @@ class _HomeScreenState extends State<HomeScreen> {
                     focusNode: _remoteCodeFocus,
                     textCapitalization: TextCapitalization.characters,
                     decoration: const InputDecoration(
-                      labelText: 'Nhập Mã ghép đôi 6 ký tự từ máy ở nhà',
+                      labelText: 'Mã ghép đôi 6 ký tự từ máy ở nhà (tự lưu)',
                       hintText: 'Ví dụ: K8M-492',
                       border: OutlineInputBorder(),
                       isDense: true,

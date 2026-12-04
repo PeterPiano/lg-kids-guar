@@ -27,9 +27,9 @@ class KidsGuardController extends ChangeNotifier {
 
   final FlutterBackgroundService _bgService = FlutterBackgroundService();
 
-  // 'local' (Wi-Fi noi bo), 'hub' (Tram tai nha), 'remote' (Dieu khien tu xa 4G/5G)
   String appMode = 'local';
-  String pairingCode = '';
+  String pairingCode = ''; // Ma cua may Tram tai nha
+  String remotePairingCode = ''; // Ma da luu rieng cho che do Tu xa (4G/5G)
   String cloudSyncStatus = 'Đang dùng chế độ Wi-Fi tại nhà';
   int? remoteHubLastSeenMs;
 
@@ -81,6 +81,8 @@ class KidsGuardController extends ChangeNotifier {
   bool get isRemoteMode => appMode == 'remote';
   bool get isHubMode => appMode == 'hub';
 
+  String get activeCloudCode => isRemoteMode ? remotePairingCode : pairingCode;
+
   bool get isRemoteHubOnline {
     if (remoteHubLastSeenMs == null) return false;
     final diffSec =
@@ -96,6 +98,8 @@ class KidsGuardController extends ChangeNotifier {
       pairingCode = CloudRelayService.generatePairingCode();
       await prefs.setString('pairing_code', pairingCode);
     }
+    remotePairingCode = prefs.getString('remote_pairing_code') ??
+        (appMode == 'remote' ? pairingCode : '');
 
     tvIp = prefs.getString('tv_ip') ?? '';
     tvPort = prefs.getInt('tv_port') ?? 3001;
@@ -137,14 +141,13 @@ class KidsGuardController extends ChangeNotifier {
       await _bgService.startService();
     }
 
+    _bgService.invoke('setCloudConfig', {
+      'appMode': appMode,
+      'pairingCode': activeCloudCode,
+    });
+
     _stateSub = _bgService.on('state').listen((data) {
       if (data == null) return;
-      appMode = data['appMode'] as String? ?? appMode;
-      final incomingCode = data['pairingCode'] as String? ?? '';
-      if (incomingCode.isNotEmpty) {
-        pairingCode = incomingCode;
-      }
-
       if (appMode != 'remote') {
         cloudSyncStatus =
             data['cloudSyncStatus'] as String? ?? cloudSyncStatus;
@@ -240,7 +243,7 @@ class KidsGuardController extends ChangeNotifier {
     }
 
     cloudSyncStatus = hubOnline
-        ? 'Đã kết nối từ xa tức thì • Mã: $pairingCode'
+        ? 'Đã kết nối từ xa tức thì • Mã: $remotePairingCode'
         : 'Trạm tại nhà tạm mất mạng';
     notifyListeners();
   }
@@ -249,7 +252,7 @@ class KidsGuardController extends ChangeNotifier {
     _remoteStateSse?.dispose();
     _remoteStateSse = null;
     if (!isRemoteMode) return;
-    final roomPath = CloudRelayService.buildRoomPath(pairingCode);
+    final roomPath = CloudRelayService.buildRoomPath(remotePairingCode);
     if (roomPath.isEmpty) return;
     _remoteStateSse = FirebaseSseListener(
       roomPath: roomPath,
@@ -260,7 +263,8 @@ class KidsGuardController extends ChangeNotifier {
 
   void _startRemotePollLoop() {
     _remotePollTimer?.cancel();
-    _remotePollTimer = Timer.periodic(const Duration(seconds: 6), (_) async {
+    _remotePollTimer =
+        Timer.periodic(const Duration(milliseconds: 1500), (_) async {
       if (!isRemoteMode || _isPollingRemote) return;
       await refreshRemoteStateNow();
     });
@@ -268,7 +272,7 @@ class KidsGuardController extends ChangeNotifier {
 
   Future<void> refreshRemoteStateNow() async {
     if (!isRemoteMode || _isPollingRemote) return;
-    final roomPath = CloudRelayService.buildRoomPath(pairingCode);
+    final roomPath = CloudRelayService.buildRoomPath(remotePairingCode);
     if (roomPath.isEmpty) {
       cloudSyncStatus = 'Hãy nhập Mã ghép đôi 6 ký tự từ máy ở nhà.';
       notifyListeners();
@@ -280,7 +284,8 @@ class KidsGuardController extends ChangeNotifier {
       final data = await CloudRelayService.fetchHubState(roomPath: roomPath);
       if (data == null) {
         isConnected = false;
-        cloudSyncStatus = 'Chưa thấy máy Trạm tại nhà với mã $pairingCode';
+        cloudSyncStatus =
+            'Chưa thấy máy Trạm tại nhà với mã $remotePairingCode';
         connectionStatus = 'Kiểm tra máy ở nhà đã bật chế độ Trạm tại nhà chưa';
         notifyListeners();
       } else {
@@ -291,8 +296,16 @@ class KidsGuardController extends ChangeNotifier {
     }
   }
 
-  String generateNewCode() {
+  Future<String> generateNewCode() async {
     pairingCode = CloudRelayService.generatePairingCode();
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setString('pairing_code', pairingCode);
+    if (appMode == 'hub') {
+      _bgService.invoke('setCloudConfig', {
+        'appMode': appMode,
+        'pairingCode': pairingCode,
+      });
+    }
     notifyListeners();
     return pairingCode;
   }
@@ -301,28 +314,28 @@ class KidsGuardController extends ChangeNotifier {
     required String mode,
     String? customCode,
   }) async {
-    String codeToUse = pairingCode;
+    final prefs = await SharedPreferences.getInstance();
+
     if (mode == 'remote') {
-      codeToUse = CloudRelayService.formatPairingCode(customCode ?? '');
-      if (CloudRelayService.buildRoomPath(codeToUse).isEmpty) {
+      final formatted = CloudRelayService.formatPairingCode(customCode ?? '');
+      if (CloudRelayService.buildRoomPath(formatted).isEmpty) {
         return false;
       }
+      remotePairingCode = formatted;
+      await prefs.setString('remote_pairing_code', remotePairingCode);
     } else if (mode == 'hub') {
-      if (codeToUse.trim().isEmpty) {
-        codeToUse = CloudRelayService.generatePairingCode();
+      if (pairingCode.trim().isEmpty) {
+        pairingCode = CloudRelayService.generatePairingCode();
+        await prefs.setString('pairing_code', pairingCode);
       }
     }
 
     appMode = mode;
-    pairingCode = codeToUse;
-
-    final prefs = await SharedPreferences.getInstance();
     await prefs.setString('app_mode', appMode);
-    await prefs.setString('pairing_code', pairingCode);
 
     _bgService.invoke('setCloudConfig', {
       'appMode': appMode,
-      'pairingCode': pairingCode,
+      'pairingCode': activeCloudCode,
     });
 
     _restartRemoteSse();
@@ -338,7 +351,7 @@ class KidsGuardController extends ChangeNotifier {
     Map<String, dynamic>? payload,
   ]) async {
     if (isRemoteMode) {
-      final roomPath = CloudRelayService.buildRoomPath(pairingCode);
+      final roomPath = CloudRelayService.buildRoomPath(remotePairingCode);
       final ok = await CloudRelayService.sendRemoteCommand(
         roomPath: roomPath,
         action: action,
@@ -353,7 +366,7 @@ class KidsGuardController extends ChangeNotifier {
       if (logs.length > 60) logs.removeLast();
       notifyListeners();
       Future<void>.delayed(
-          const Duration(milliseconds: 700), refreshRemoteStateNow);
+          const Duration(milliseconds: 600), refreshRemoteStateNow);
     } else {
       _bgService.invoke(action, payload);
     }

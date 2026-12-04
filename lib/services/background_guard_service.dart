@@ -51,7 +51,6 @@ void onGuardServiceStart(ServiceInstance service) async {
   final tvService = LgWebOsService();
   final prefs = await SharedPreferences.getInstance();
 
-  // appMode: 'local' (chi Wi-Fi), 'hub' (Tram tai nha), 'remote' (Dieu khien tu xa 4G/5G)
   String appMode = prefs.getString('app_mode') ?? 'local';
   String pairingCode = prefs.getString('pairing_code') ?? '';
   String cloudSyncStatus = 'Đang dùng chế độ Wi-Fi tại nhà';
@@ -236,7 +235,7 @@ void onGuardServiceStart(ServiceInstance service) async {
     final roomPath = CloudRelayService.buildRoomPath(pairingCode);
     if (roomPath.isEmpty) return;
     final now = DateTime.now();
-    if (!force && now.difference(lastCloudPushTime).inSeconds < 3) return;
+    if (!force && now.difference(lastCloudPushTime).inSeconds < 2) return;
     lastCloudPushTime = now;
 
     final ok = await CloudRelayService.pushHubState(
@@ -442,7 +441,7 @@ void onGuardServiceStart(ServiceInstance service) async {
     if (cmdId.isEmpty || cmdId == lastHandledCmdId || action.isEmpty) return;
 
     lastHandledCmdId = cmdId;
-    logs.insert(0, '[CLOUD TỨC THÌ] Nhận lệnh từ xa: $action');
+    logs.insert(0, '[CLOUD] Nhận lệnh từ xa: $action');
     if (logs.length > 60) logs.removeLast();
     final roomPath = CloudRelayService.buildRoomPath(pairingCode);
     await CloudRelayService.clearRemoteCommand(roomPath: roomPath);
@@ -565,7 +564,6 @@ void onGuardServiceStart(ServiceInstance service) async {
     pushCloudStateIfHub(force: true);
   });
 
-  // 1-second background ticker
   Timer.periodic(const Duration(seconds: 1), (_) async {
     if (appMode == 'remote') return;
 
@@ -602,7 +600,7 @@ void onGuardServiceStart(ServiceInstance service) async {
         }
         updateNotification();
         emitState();
-        if (remainingSeconds % 3 == 0) {
+        if (remainingSeconds % 2 == 0) {
           await pushCloudStateIfHub();
         }
       }
@@ -633,8 +631,8 @@ void onGuardServiceStart(ServiceInstance service) async {
     }
   });
 
-  // Fallback heartbeat & command poll every 5 seconds (SSE handles instant <1s commands)
-  Timer.periodic(const Duration(seconds: 5), (_) async {
+  // Fast 1.5s fallback poll + heartbeat alongside SSE
+  Timer.periodic(const Duration(milliseconds: 1500), (_) async {
     if (appMode != 'hub' || isCloudSyncing) return;
     final roomPath = CloudRelayService.buildRoomPath(pairingCode);
     if (roomPath.isEmpty) return;
