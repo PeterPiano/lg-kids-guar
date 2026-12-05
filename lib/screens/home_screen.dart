@@ -11,6 +11,25 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeScreenState extends State<HomeScreen> {
+  static const List<String> _lockMessagePresets = [
+    'Bạn đã xem hết giờ, vui lòng tắt tivi nghỉ ngơi.',
+    'Hết giờ xem YouTube rồi bé ơi! Tắt tivi cho mắt nghỉ ngơi nhé.',
+    'Thời gian xem tivi hôm nay đã kết thúc. Bé hãy đi chơi hoặc đọc sách nhé!',
+    'Tivi cần đi ngủ một lát rồi! Bé tắt tivi và vận động nhẹ cho khỏe mắt nhé.',
+    'Đã hết giờ quy định của bố mẹ. Hẹn gặp lại bé vào lần xem tiếp theo nhé!',
+  ];
+
+  static const List<String> _periodicReminderPresets = [
+    'Bé đã xem được một lúc rồi, nhớ chớp mắt và ngồi cách xa tivi nhé!',
+    'Nhắc nhẹ: Bé hãy ngồi thẳng lưng, giữ khoảng cách an toàn với màn hình tivi nhé.',
+    'Đừng quên chớp mắt vài lần và nhìn ra xa 20 giây để bảo vệ đôi mắt sáng khỏe!',
+    'Bé nhớ uống một ngụm nước và ngồi xa màn hình tivi một chút nhé!',
+    'Xem tivi vui nhưng nhớ giữ khoảng cách tốt để mắt luôn khỏe nhé bé!',
+  ];
+
+  int _lockPresetIdx = 0;
+  int _reminderPresetIdx = 0;
+
   int _tabIndex = 0;
   late TextEditingController _ipCtrl;
   late TextEditingController _customMinCtrl;
@@ -133,12 +152,19 @@ class _HomeScreenState extends State<HomeScreen> {
           _syncedInitialSettings = true;
           _selectedCloudMode = c.appMode;
           _customMinCtrl.text = c.limitMinutes.toString();
-          if (!_msgFocus.hasFocus) _customMsgCtrl.text = c.customLockMessage;
+          if (!_msgFocus.hasFocus) {
+            _customMsgCtrl.text = c.customLockMessage;
+            final idx = _lockMessagePresets.indexOf(c.customLockMessage);
+            if (idx >= 0) _lockPresetIdx = idx;
+          }
           if (!_reminderMinFocus.hasFocus) {
             _reminderMinCtrl.text = c.periodicReminderMinutes.toString();
           }
           if (!_reminderMsgFocus.hasFocus) {
             _reminderMsgCtrl.text = c.periodicReminderMessage;
+            final rIdx =
+                _periodicReminderPresets.indexOf(c.periodicReminderMessage);
+            if (rIdx >= 0) _reminderPresetIdx = rIdx;
           }
           if (!_autoResetOffMinFocus.hasFocus) {
             _autoResetOffMinCtrl.text = c.autoResetOffMinutes.toString();
@@ -713,7 +739,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         const SizedBox(height: 16),
 
-        // CARD 1: 1-TAP REMOTE CONTROL (SAVES REMOTE CODE ACROSS MODE SWITCHES)
+        // CARD 1: 1-TAP REMOTE CONTROL
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -820,7 +846,8 @@ class _HomeScreenState extends State<HomeScreen> {
                                 if (!mounted) return;
                                 ScaffoldMessenger.of(context).showSnackBar(
                                   SnackBar(
-                                    content: Text('Đã đổi sang mã mới: $newCode'),
+                                    content:
+                                        Text('Đã đổi sang mã mới: $newCode'),
                                   ),
                                 );
                               },
@@ -874,15 +901,41 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         const SizedBox(height: 16),
 
-        // CARD 2: END-OF-TIME MESSAGE
+        // CARD 2: END-OF-TIME MESSAGE (5 PRESETS + REFRESH BUTTON + FREE EDIT)
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
-                const Text('Tùy chỉnh câu thông báo khi hết giờ',
-                    style: TextStyle(fontWeight: FontWeight.bold)),
+                Row(
+                  children: [
+                    const Expanded(
+                      child: Text('Tùy chỉnh câu thông báo khi hết giờ',
+                          style: TextStyle(fontWeight: FontWeight.bold)),
+                    ),
+                    FilledButton.tonalIcon(
+                      onPressed: () async {
+                        setState(() {
+                          _lockPresetIdx =
+                              (_lockPresetIdx + 1) % _lockMessagePresets.length;
+                          _customMsgCtrl.text =
+                              _lockMessagePresets[_lockPresetIdx];
+                        });
+                        await c.updateCustomLockMessage(_customMsgCtrl.text);
+                        if (!mounted) return;
+                        ScaffoldMessenger.of(context).showSnackBar(
+                          SnackBar(
+                            content: Text(
+                                'Đã chuyển sang mẫu ${_lockPresetIdx + 1}/5 (bạn có thể sửa thêm nếu muốn).'),
+                          ),
+                        );
+                      },
+                      icon: const Icon(Icons.autorenew, size: 18),
+                      label: Text('Đổi mẫu (${_lockPresetIdx + 1}/5)'),
+                    ),
+                  ],
+                ),
                 const SizedBox(height: 6),
                 Text(
                   'Câu này hiển thị giữa màn hình Tivi LG khi hết giờ hoặc khi bấm Khóa ngay.',
@@ -937,19 +990,6 @@ class _HomeScreenState extends State<HomeScreen> {
                       },
                       child: const Text('Gửi thử lên Tivi'),
                     ),
-                    TextButton(
-                      onPressed: () async {
-                        await c.resetCustomLockMessage();
-                        _customMsgCtrl.text = c.customLockMessage;
-                        if (!mounted) return;
-                        ScaffoldMessenger.of(context).showSnackBar(
-                          const SnackBar(
-                            content: Text('Đã khôi phục câu thông báo mặc định.'),
-                          ),
-                        );
-                      },
-                      child: const Text('Mặc định'),
-                    ),
                   ],
                 ),
               ],
@@ -958,7 +998,7 @@ class _HomeScreenState extends State<HomeScreen> {
         ),
         const SizedBox(height: 16),
 
-        // CARD 3: PERIODIC REMINDER
+        // CARD 3: PERIODIC REMINDER (5 PRESETS + REFRESH BUTTON + FREE EDIT)
         Card(
           child: Padding(
             padding: const EdgeInsets.all(16),
@@ -1014,13 +1054,51 @@ class _HomeScreenState extends State<HomeScreen> {
                     ),
                   ),
                   const SizedBox(height: 12),
+                  Row(
+                    children: [
+                      const Expanded(
+                        child: Text(
+                          'Câu nhắc định kỳ (khác câu kết thúc)',
+                          style: TextStyle(
+                              fontSize: 13, fontWeight: FontWeight.w600),
+                        ),
+                      ),
+                      FilledButton.tonalIcon(
+                        onPressed: () async {
+                          setState(() {
+                            _reminderPresetIdx = (_reminderPresetIdx + 1) %
+                                _periodicReminderPresets.length;
+                            _reminderMsgCtrl.text =
+                                _periodicReminderPresets[_reminderPresetIdx];
+                          });
+                          final mins =
+                              int.tryParse(_reminderMinCtrl.text.trim()) ??
+                                  c.periodicReminderMinutes;
+                          await c.updatePeriodicReminder(
+                            minutes: mins.clamp(1, 180),
+                            message: _reminderMsgCtrl.text,
+                          );
+                          if (!mounted) return;
+                          ScaffoldMessenger.of(context).showSnackBar(
+                            SnackBar(
+                              content: Text(
+                                  'Đã chuyển sang mẫu nhắc ${_reminderPresetIdx + 1}/5 (có thể chỉnh sửa thêm).'),
+                            ),
+                          );
+                        },
+                        icon: const Icon(Icons.autorenew, size: 18),
+                        label: Text('Đổi mẫu (${_reminderPresetIdx + 1}/5)'),
+                      ),
+                    ],
+                  ),
+                  const SizedBox(height: 8),
                   TextField(
                     controller: _reminderMsgCtrl,
                     focusNode: _reminderMsgFocus,
                     maxLines: 3,
                     maxLength: 160,
                     decoration: const InputDecoration(
-                      labelText: 'Nội dung câu nhắc định kỳ (khác câu kết thúc)',
+                      labelText: 'Nội dung câu nhắc định kỳ',
                       hintText:
                           KidsGuardController.defaultPeriodicReminderMessage,
                       border: OutlineInputBorder(),
@@ -1081,22 +1159,6 @@ class _HomeScreenState extends State<HomeScreen> {
                           c.testPeriodicReminderOnTv();
                         },
                         child: const Text('Gửi thử lên Tivi'),
-                      ),
-                      TextButton(
-                        onPressed: () async {
-                          await c.resetPeriodicReminder();
-                          _reminderMinCtrl.text =
-                              c.periodicReminderMinutes.toString();
-                          _reminderMsgCtrl.text = c.periodicReminderMessage;
-                          if (!mounted) return;
-                          ScaffoldMessenger.of(context).showSnackBar(
-                            const SnackBar(
-                              content: Text(
-                                  'Đã khôi phục nhắc định kỳ mặc định (15 phút).'),
-                            ),
-                          );
-                        },
-                        child: const Text('Mặc định'),
                       ),
                     ],
                   ),
