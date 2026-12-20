@@ -30,7 +30,6 @@
         </activity>
         <service
             android:name="id.flutter.flutter_background_service.BackgroundService"
-            android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="dataSync" />
         <meta-data
