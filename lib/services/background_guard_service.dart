@@ -21,7 +21,7 @@ Future<void> initializeGuardBackgroundService() async {
       onStart: onGuardServiceStart,
       autoStart: true,
       isForegroundMode: true,
-      autoStartOnBoot: false,
+      autoStartOnBoot: true,
       initialNotificationTitle: 'LG Kids Guard',
       initialNotificationContent: 'Đang chạy ngầm giám sát Tivi LG',
       foregroundServiceTypes: [AndroidForegroundType.dataSync],
@@ -48,8 +48,13 @@ Future<bool> onGuardIosBackground(ServiceInstance service) async {
 void onGuardServiceStart(ServiceInstance service) async {
   DartPluginRegistrant.ensureInitialized();
 
+  if (service is AndroidServiceInstance) {
+    await service.setAsForegroundService();
+  }
+
   final tvService = LgWebOsService();
   final prefs = await SharedPreferences.getInstance();
+  await prefs.reload();
 
   String appMode = prefs.getString('app_mode') ?? 'local';
   String pairingCode = prefs.getString('pairing_code') ?? '';
@@ -467,6 +472,13 @@ void onGuardServiceStart(ServiceInstance service) async {
     if (appMode == 'remote' || isConnecting || tvService.isConnected) return;
     isConnecting = true;
     try {
+      if (tvIp.trim().isEmpty) {
+        await prefs.reload();
+        tvIp = prefs.getString('tv_ip') ?? '';
+        tvPort = prefs.getInt('tv_port') ?? tvPort;
+        useSecureWss = prefs.getBool('tv_wss') ?? useSecureWss;
+      }
+
       if (tvIp.trim().isNotEmpty) {
         try {
           await tvService.connect(
@@ -481,7 +493,9 @@ void onGuardServiceStart(ServiceInstance service) async {
         }
       }
 
-      if (consecutiveFailures == 1 || consecutiveFailures % 3 == 0) {
+      if (tvIp.trim().isEmpty ||
+          consecutiveFailures == 1 ||
+          consecutiveFailures % 3 == 0) {
         connectionStatus = 'Đang tự tìm IP mới của Tivi LG...';
         emitState();
         final found = await LgTvScanner.scan();
@@ -658,10 +672,17 @@ void onGuardServiceStart(ServiceInstance service) async {
     }
   });
 
+  // Keep-alive kiem tra ket noi Tivi moi 15s khi chay ngam de tranh treo socket
+  Timer.periodic(const Duration(seconds: 15), (_) {
+    if (appMode != 'remote' && tvService.isConnected) {
+      tvService.pollForegroundApp();
+    }
+  });
+
   Timer.periodic(const Duration(seconds: 8), (_) {
     if (appMode == 'remote' ||
         !autoReconnect ||
-        !hasPairedOnce ||
+        (!hasPairedOnce && tvIp.trim().isEmpty) ||
         userDisconnectedManually ||
         tvService.isConnected ||
         isConnecting) {
@@ -783,7 +804,9 @@ void onGuardServiceStart(ServiceInstance service) async {
   updateNotification();
   emitState();
 
-  if (appMode != 'remote' && autoReconnect && hasPairedOnce && tvIp.isNotEmpty) {
+  if (appMode != 'remote' &&
+      autoReconnect &&
+      (hasPairedOnce || tvIp.trim().isNotEmpty)) {
     autoConnectOrRediscover();
   }
 }

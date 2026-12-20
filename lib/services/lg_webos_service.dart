@@ -30,6 +30,7 @@ class LgWebOsService {
 
   Future<bool> hasSavedClientKey() async {
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     final lastKey = prefs.getString(_lastKeyPref);
     return lastKey != null && lastKey.isNotEmpty;
   }
@@ -43,6 +44,7 @@ class LgWebOsService {
     await disconnect();
 
     final prefs = await SharedPreferences.getInstance();
+    await prefs.reload();
     _clientKey =
         prefs.getString('$_keyPrefix$ip') ?? prefs.getString(_lastKeyPref);
 
@@ -64,6 +66,9 @@ class LgWebOsService {
             .timeout(Duration(seconds: timeoutSeconds));
       }
 
+      // Ping dinh ky 15s de phat hien ket noi bi treo (zombie socket) khi tat man hinh / dong app
+      _socket!.pingInterval = const Duration(seconds: 15);
+
       _socket!.listen(
         (raw) => _handleMessage(raw, ip),
         onError: (err) {
@@ -73,6 +78,7 @@ class LgWebOsService {
         },
         onDone: () {
           _isRegistered = false;
+          _socket = null;
           _emitStatus('Đã ngắt kết nối Tivi');
           _emitLog('DISCONNECTED');
         },
@@ -198,6 +204,7 @@ class LgWebOsService {
         _pointerSocket = await WebSocket.connect(socketPath)
             .timeout(const Duration(seconds: 5));
       }
+      _pointerSocket!.pingInterval = const Duration(seconds: 20);
       _pointerSocket!.listen(
         (_) {},
         onError: (_) => _pointerSocket = null,
@@ -336,7 +343,14 @@ class LgWebOsService {
   }
 
   void _sendRaw(Map<String, dynamic> msg) {
-    _socket?.add(jsonEncode(msg));
+    try {
+      _socket?.add(jsonEncode(msg));
+    } catch (e) {
+      _emitLog('SEND_ERR -> $e');
+      _isRegistered = false;
+      _emitStatus('Đã ngắt kết nối Tivi');
+      disconnect();
+    }
   }
 
   void _emitStatus(String status) {
@@ -353,9 +367,13 @@ class LgWebOsService {
   Future<void> disconnect() async {
     _isRegistered = false;
     _activeAlertId = null;
-    await _pointerSocket?.close();
+    try {
+      await _pointerSocket?.close();
+    } catch (_) {}
     _pointerSocket = null;
-    await _socket?.close();
+    try {
+      await _socket?.close();
+    } catch (_) {}
     _socket = null;
   }
 
